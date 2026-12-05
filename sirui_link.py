@@ -15,15 +15,12 @@ FFF2 = "0000fff2-0000-1000-8000-00805f9b34fb"   # 控制命令
 FFE2 = "0000ffe2-0000-1000-8000-00805f9b34fb"   # 握手
 MFR_ID = 0x4C57                                  # 广播里的厂商 ID（ASCII "WL"）
 
-# 已知的灯：MAC → (目标ID, 系列, 型号)。Windows 有时读不到灯名，就靠这张表认；
-# 不在表里的灯只要名字符合规律（或广播里有 SIRUI 的厂商 ID）也能自动认出来
-KNOWN = {
-    "57:4C:54:27:AE:F3": ("aef3", "T", "T60X"),
-    "57:4C:54:F0:B1:56": ("b156", "T", "T60X"),
-    "A0:BB:3E:D8:04:B3": ("04b3", "C", "C60X"),
-}
+# 可选：MAC → (目标ID, 系列, 型号)。正常情况下靠灯名（如 T60X-1A2B）就能认出灯，不需要填。
+# 如果你的电脑读不到灯名，可以在这里手动加上自己灯的地址，例如：
+#   "AA:BB:CC:DD:EE:FF": ("eeff", "T", "T60X"),
+KNOWN = {}
 FAMILY_OF = {tid: fam for tid, fam, model in KNOWN.values()}
-NAME_RE = re.compile(r"^(([TC])\d+X)-([0-9A-F]{4})$")   # 例如 T60X-AEF3、C60X-04B3
+NAME_RE = re.compile(r"^(([TC])\d+X)-([0-9A-F]{4})$")   # 例如 T60X-1A2B、C60X-3C4D
 SEEN_TIMEOUT = 45                                         # 超过这么多秒没看到广播，就当它离线
 SCAN_EVERY = 12                                           # 每隔几秒扫描一次
 SCAN_FOR = 4                                              # 每次扫几秒
