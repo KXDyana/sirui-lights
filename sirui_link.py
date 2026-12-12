@@ -126,7 +126,7 @@ class Link:
 
     async def run(self):
         self.kick = asyncio.Event()
-        await asyncio.gather(self._scan_loop(), self._sender(), self._poller())
+        await asyncio.gather(self._scan_loop(), self._sender())
 
     # ---------------------------------------------------------------- 内部
     def _known(self, s, now):
@@ -222,19 +222,6 @@ class Link:
                 return None                                   # 都连上了、也安静了一阵：歇一会儿再扫
             elif now - start >= 30 and now - self._last_event > SEARCH_HARD:
                 return None                                   # 有灯一直连不上：也别扫个不停
-
-    async def _poller(self):
-        """有的灯（C60X）只在握手时回报一次电量：隔一阵没动静就再握一次手，请它再报一次"""
-        while True:
-            await asyncio.sleep(10)
-            now = time.monotonic()
-            for tid, c in list(self.clients.items()):
-                if now - self._heard_report.get(tid, 0) > 30 and c.is_connected:
-                    self._heard_report[tid] = now
-                    try:
-                        await c.write_gatt_char(FFE2, bytes.fromhex("fe1d001d3a"), response=False)
-                    except Exception:
-                        pass
 
     async def _connect(self, tid, s):
         """连上一盏灯，成功返回 1，失败返回 0"""

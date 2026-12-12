@@ -200,9 +200,9 @@ class LightPanel(tk.Frame):
     def update_power(self):
         w = self.watts()
         parts = []
-        if self.online and self.battery is not None:
+        if self.online and self.battery is not None and self.rgb:    # C60X 只在连上时报一次 100，之后不更新，所以不显示
             # 实测：插着充电线时灯固定回报 95，拔掉后才回报真实电量
-            parts.append("充电中" if self.battery == CHARGING else "电量 %d%%" % self.battery)
+            parts.append({CHARGING: "充电中", 100: "已充满"}.get(self.battery, "电量 %d%%" % self.battery))
         if w is not None:
             parts.append("%s W" % fmt_w(w))
         self.title.set(right="   ".join(parts))
@@ -298,7 +298,7 @@ class ColorSlider(tk.Canvas):
     INSET, TRACK_H, THUMB_W, THUMB_H = 16, 8, 11, 20      # 左右留 16 像素，0° 的红色预设块才能正好对准刻度
 
     def __init__(self, master, var, lo, hi, step=1, colours=None, command=None, inset=None):
-        tk.Canvas.__init__(self, master, width=210, height=self.THUMB_H + 2, highlightthickness=0, bd=0, bg=SILVER)
+        tk.Canvas.__init__(self, master, width=540, height=self.THUMB_H + 2, highlightthickness=0, bd=0, bg=SILVER)
         self.var, self.lo, self.hi, self.step, self.colours, self.command = var, lo, hi, step, colours, command
         if inset is not None:
             self.INSET = inset
@@ -450,18 +450,17 @@ class Win98Chrome:
         self.root, self.bar, self.normal_geom = root, bar, None
         root.overrideredirect(True)                                  # 去掉系统标题栏和边框
         glyph = ("Marlett", 11) if "Marlett" in tkfont_families(root) else None   # Win98 按钮上的符号就是这个字体
-        specs = (("0", "_", self.minimize), ("1", "□", self.toggle_max), ("r", "×", root.destroy))
+        specs = (("0", "_", self.minimize), ("r", "×", root.destroy))    # 窗口大小固定，所以没有最大化按钮
         self.buttons = []
         for marlett, text, cmd in specs:
             b = tk.Button(bar, text=marlett if glyph else text, font=glyph or ("TkDefaultFont", 11, "bold"),
                           width=2, height=1, padx=0, pady=0, bd=2, relief="raised", bg=SILVER,
                           activebackground=SILVER, highlightthickness=0, command=cmd)
             self.buttons.append(b)
-        self.max_btn, self.glyph = self.buttons[1], glyph
+        self.glyph = glyph
         bar.bind("<Configure>", self._place, add="+")
         bar.bind("<ButtonPress-1>", self._start)
         bar.bind("<B1-Motion>", self._move)
-        bar.bind("<Double-Button-1>", lambda e: self.toggle_max())
         # 焦点在窗口内部控件之间移动也会触发 FocusOut，所以稍等一下再看整个程序还有没有焦点
         sync = lambda e: root.after(20, lambda: bar.set(active=root.focus_get() is not None))
         root.bind("<FocusIn>", sync, add="+")
@@ -575,7 +574,6 @@ class App:
         self.banner = TitleBar(self.win, "SIRUI 灯控制", icon=self.small_icon, height=28)
         self.banner.pack(side="top", fill="x", padx=1, pady=(1, 0))
         self.chrome = Win98Chrome(root, self.banner)                 # 用这条蓝色标题栏代替系统标题栏
-        ttk.Sizegrip(bar).pack(side="right", anchor="se", before=self.btn)   # 最右下角拖动缩放的斜纹角
 
         allf = ttk.LabelFrame(self.win, text="全部灯", padding=10)
         allf.pack(fill="x", padx=10, pady=(10, 0))
@@ -624,10 +622,9 @@ class App:
         self.panels = []
         self.grid = ttk.Frame(self.win, padding=10)
         self.grid.pack(fill="both", expand=True)
-        self.grid.columnconfigure(0, uniform="panels")             # 两列等宽，但不随窗口拉伸
-        self.grid.columnconfigure(1, uniform="panels")
+        self.grid.columnconfigure(0, weight=1)                     # 灯面板排成一列，和"全部灯"一样宽
         self.empty = ttk.Label(self.grid, text="还没有发现灯 —— 打开灯、关掉手机上的 SIRUI app，稍等几秒", anchor="center")
-        self.empty.grid(row=0, column=0, columnspan=2, pady=30)
+        self.empty.grid(row=0, column=0, pady=30)
 
         self.log = tk.Text(self.win, height=6, state="disabled", font=font, bg=WHITE, relief="sunken", bd=2,
                            highlightthickness=0)
@@ -670,7 +667,7 @@ class App:
         self.panels.sort(key=lambda p: (p.name, p.tid))
         self.empty.grid_remove()
         for i, p in enumerate(self.panels):
-            p.grid(row=i // 2, column=i % 2, sticky="nsew", padx=4, pady=4)
+            p.grid(row=i, column=0, sticky="ew", pady=4)
 
     def show_link(self, st):
         self.add_panels(st.get("lights", {}))
