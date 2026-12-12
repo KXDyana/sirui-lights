@@ -202,7 +202,7 @@ class LightPanel(tk.Frame):
         if self.online and self.battery is not None:
             parts.append("电量 %d%%" % self.battery)
         if w is not None:
-            parts.append("≈ %s W" % fmt_w(w))
+            parts.append("%s W" % fmt_w(w))
         self.title.set(right="   ".join(parts))
         self.app.update_total()
 
@@ -561,7 +561,7 @@ class App:
         self.log_btn.pack(side="right", padx=(4, 0))
         pcell = tk.Frame(bar, bg=SILVER, relief="sunken", bd=1)      # 第二个状态格：估算总功耗
         pcell.pack(side="right", fill="y", padx=(2, 0))
-        self.total = ttk.Label(pcell, text="", width=18, anchor="center")
+        self.total = ttk.Label(pcell, text="", width=12, anchor="center")
         self.total.pack(side="left", padx=2)
         self._set_dot(False)
 
@@ -696,7 +696,7 @@ class App:
         if not hasattr(self, "total") or not hasattr(self, "panels"):
             return
         ws = [w for w in (p.watts() for p in self.panels) if w is not None]
-        self.total.config(text="估算功耗 ≈ %s W" % fmt_w(sum(ws)) if ws else "")
+        self.total.config(text="功耗 %s W" % fmt_w(sum(ws)) if ws else "")
 
     def all_power(self, on):
         for p in self.panels:
