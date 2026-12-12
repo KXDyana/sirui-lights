@@ -256,11 +256,11 @@ class Link:
         return 1
 
     def _on_report(self, tid, data):
-        """灯定时回报 AT+SETADCV=xxx，xxx 是电量百分比"""
+        """灯回报 AT+SETADCV=xxx：xxx 是按电池电压估的电量百分比（开大亮度时会被拉低）；实测插着充电线时固定是 095"""
         data = bytes(data)
         if self._raw.get(tid) != data:                        # 原始回报变了就记一条，用来弄清数字后面那几个字节的含义
             self._raw[tid] = data
-            self.on_log("%s 回报 %s | %s" % (tid.upper(), data.hex(), "".join(chr(b) if 32 <= b < 127 else "." for b in data)))
+            self.on_log("%s 回报 %s" % (tid.upper(), "".join(chr(b) if 32 <= b < 127 else "." for b in data)))
         m = re.search(rb"AT\+SETADCV=(\d{3})", data)
         if m and tid in self.clients and self.battery.get(tid) != int(m.group(1)):
             self.battery[tid] = int(m.group(1))

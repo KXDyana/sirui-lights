@@ -54,6 +54,7 @@ def cmd_hsi(tid, hue, sat, bri):
 # ---------------------------------------------------------- 蓝牙后台线程 ------
 # 额定最大功率（瓦），来自 SIRUI 官网规格。灯不会回报实际功耗，界面上显示的是"额定功率 × 亮度"的估算值
 RATED_W = {"T60X": 20, "C60X": 60}
+CHARGING = 95                                    # 灯回报这个数表示正在充电（不是真的 95%）
 
 
 class Bridge:
@@ -200,7 +201,8 @@ class LightPanel(tk.Frame):
         w = self.watts()
         parts = []
         if self.online and self.battery is not None:
-            parts.append("电量 %d%%" % self.battery)
+            # 实测：插着充电线时灯固定回报 95，拔掉后才回报真实电量
+            parts.append("充电中" if self.battery == CHARGING else "电量 %d%%" % self.battery)
         if w is not None:
             parts.append("%s W" % fmt_w(w))
         self.title.set(right="   ".join(parts))
