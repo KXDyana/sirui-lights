@@ -1,4 +1,4 @@
-"""SIRUI 灯控制面板（Windows，Python 3.7+，tkinter + bleak）
+"""SIRUI 灯控（Windows，Python 3.7+，tkinter + bleak）
 
 自动挑一盏灯当中转（C60X 优先，不在线就用 T60X），由它转发命令给其他灯。
 不写任何本地文件（便携）。每盏灯第一次连上时设成：开、白光、最暖色温（2500K）、亮度 1%。
@@ -52,14 +52,14 @@ def cmd_fan(tid, on):
     return frame(tid, 0x20, [1 if on else 0, 0, 0, 0, 0])      # 风扇开关（抓手机 app 的包得到，C60X）
 
 
-def cmd_fx(tid, family, n, bri, speed, kelvin, loop=False):
+def cmd_fx(tid, family, n, bri, speed, kelvin, loop=False, colours=(0, 1, 2)):
     """特效命令（全部照手机 app 的抓包）。n 是下拉列表里的第几个（从 1 开始），speed 是 1~5"""
     kind, arg = FX[family][n - 1][2:]
     k = [kelvin & 0xFF, kelvin >> 8]
     if kind == "sys":        # T 系列系统特效：编号、速率（字母 A B C...）、亮度
         return frame(tid, 0x14, [arg, ord("A") + speed - 1, bri, 0, 0])
-    if kind == "pixel":      # T 系列像素特效：编号、速率（只有 A B C 三档），后三个字节含义不明，照抄
-        return frame(tid, 0x19, [arg, ord("A") + min(speed, 3) - 1, 0, 1, 2])
+    if kind == "pixel":      # T 系列像素特效：编号、速率（只有 A B C 三档）、顶色、底色、背景（PIXEL_COLOURS 里的序号）
+        return frame(tid, 0x19, [arg, ord("A") + min(speed, 3) - 1] + list(colours))
     if kind == "state":      # C 系列：编号、状态、亮度、速率
         return frame(tid, 0x37, [arg[0], arg[1], bri, speed, 0])
     if kind == "cct":        # C 系列：编号、色温、亮度、速率
@@ -123,6 +123,10 @@ LOG_EN = [(r"正在连接 (\S+) …", r"Connecting to \1 …"), (r"已连接 (\S
           (r"扫描出错：", "Scan error: "), (r"发送失败：", "Send failed: "), (r"手动断开", "Disconnected by user"),
           (r"恢复自动连接", "Auto-connect resumed"), (r"订阅 (\S+) 的电量回报失败（不影响控制）：", r"Could not subscribe to \1 battery reports (control still works): "),
           (r"发现 ", "Found ")]
+
+# 像素特效可选的 8 种颜色（手机 app 里的顺序，命令里传序号）：(名字, 显示用的颜色)
+PIXEL_COLOURS = [("3200K", "#f5c386"), ("6500K", "#fffafa"), ("Red", "#eb3323"), ("Yellow", "#ffff54"),
+                 ("Green", "#75fb4c"), ("Cyan", "#75fbfd"), ("Blue", "#0000f5"), ("Purple", "#ea33f7")]
 
 # 特效表（顺序 = 手机 app 里的顺序）：(中文名, 英文名, 命令类型, 参数)，命令格式见 cmd_fx
 FX = {
@@ -239,7 +243,7 @@ class TitleBar(tk.Canvas):
 
 
 class LightPanel(tk.Frame):
-    STATE = ("on", "mode", "bri", "cct", "hue", "sat", "gm", "fan", "fx", "fx_speed", "fx_loop")   # 换主题时要保留的设置
+    STATE = ("on", "mode", "bri", "cct", "hue", "sat", "gm", "fan", "fx", "fx_speed", "fx_loop", "px1", "px2", "px3")   # 换主题时要保留的设置
 
     def __init__(self, master, app, tid, name, rgb, cct_range, rated=None, fan=False, family="T"):
         tk.Frame.__init__(self, master, bg=SILVER, **edge("groove"))        # 和"全部灯"一样的凹缝外框
@@ -262,10 +266,11 @@ class LightPanel(tk.Frame):
 
         top = ttk.Frame(self.body)
         top.pack(fill="x")
-        ttk.Checkbutton(top, text=L("开", "On"), variable=self.on, command=self.send_power).pack(side="left")
+        Toggle(top, self.on, self.send_power).pack(side="left")
+        ttk.Label(top, text=L("开", "On")).pack(side="left", padx=(4, 0))
         self.fan, self.has_fan = tk.BooleanVar(value=True), fan
         if fan:                                  # 灯读不回风扇状态，先按"开着"显示；点一下才发命令
-            ttk.Checkbutton(top, text=L("风扇", "Fan"), variable=self.fan, command=self.send_fan).pack(side="left", padx=(12, 0))
+            ttk.Checkbutton(top, text=L("风扇", "Fan"), variable=self.fan, command=self.send_fan, style="Round.TCheckbutton").pack(side="left", padx=(12, 0))
         modes = [("cct", L("白光", "White"))] + ([("hsi", L("彩色", "Colour"))] if rgb else []) + [("fx", L("特效", "Effect"))]
         for i, (value, text) in enumerate(modes):
             ttk.Radiobutton(top, text=text, value=value, variable=self.mode, command=self.send_light
@@ -274,14 +279,19 @@ class LightPanel(tk.Frame):
         self.fx, self.fx_speed = tk.IntVar(value=1), tk.IntVar(value=5)
         self.family = family
         names = [L(zh, en) for zh, en, kind, arg in FX[family]]
-        fx_box = ttk.Combobox(top, values=names, width=L(14, 22), height=len(names), state="readonly")
+        fx_box = ttk.Combobox(top, values=names, width=L(17, 22), height=len(names), state="readonly")
         fx_box.pack(side="left", padx=(6, 0))
         fx_box.current(0)
         self.fx.trace("w", lambda *a: fx_box.current(max(0, min(len(names), self.fx.get()) - 1)))   # 换主题恢复设置时同步
         fx_box.bind("<<ComboboxSelected>>", lambda e: (fx_box.selection_clear(), self.fx.set(fx_box.current() + 1), self.start_fx()))
+        for text, step in (("◀", -1), ("▶", 1)):          # 上一个 / 下一个特效（到头了绕回去）
+            ttk.Button(top, text=text, width=2, style="Step.TButton",
+                       command=lambda d=step: (self.fx.set((self.fx.get() - 1 + d) % len(names) + 1), self.start_fx())
+                       ).pack(side="left", padx=(2, 0))
         # 闪光灯、闪电、爆炸、烟花可以选"只放一次"还是"循环"；选到别的特效时这个勾选框藏起来
         self.fx_loop = tk.BooleanVar(value=False)
-        self.loop_box = ttk.Checkbutton(top, text=L("循环", "Loop"), variable=self.fx_loop, command=self.start_fx)
+        self.loop_box = ttk.Checkbutton(top, text=L("循环", "Loop"), variable=self.fx_loop, command=self.start_fx,
+                                        style="Round.TCheckbutton")
         self.swatch = tk.Canvas(top, width=36, height=18, **edge("sunken"))
         self.swatch.pack(side="right")
 
@@ -293,7 +303,22 @@ class LightPanel(tk.Frame):
             self._slider(L("色相 °", "Hue °"), self.hue, 0, 360, mode="hsi")
             self._slider(L("饱和度 %", "Saturation %"), self.sat, 0, 100, mode="hsi")
         self.speed_slider = self._slider(L("速率", "Speed"), self.fx_speed, 1, 5, mode="fx")
-        self.fx.trace("w", lambda *a: self.fit_speed())
+        # 像素特效的三个颜色：点色块，从 8 种预设颜色里选
+        self.px1, self.px2, self.px3 = tk.IntVar(value=0), tk.IntVar(value=1), tk.IntVar(value=2)
+        prow = ttk.Frame(self.body)
+        self.rows["pixel"] = [prow]
+        ttk.Label(prow, text=L("颜色", "Colours"), width=L(8, 12)).pack(side="left")
+        for text, var in ((L("顶色", "Top"), self.px1), (L("底色", "Bottom"), self.px2), (L("背景", "Background"), self.px3)):
+            ttk.Label(prow, text=text).pack(side="left", padx=(6, 4))
+            b = tk.Button(prow, width=6, **edge("sunken"), bg=PIXEL_COLOURS[var.get()][1], activebackground=PIXEL_COLOURS[var.get()][1])
+            b.pack(side="left", padx=(0, 14))
+            menu = tk.Menu(b, tearoff=0)
+            for i, (cname, colour) in enumerate(PIXEL_COLOURS):
+                menu.add_command(label="  %s  " % cname, background=colour, foreground="#000000", activebackground=colour,
+                                 activeforeground="#000000", command=lambda v=var, i=i: (v.set(i), self.start_fx()))
+            b.config(command=lambda b=b, m=menu: m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+            var.trace("w", lambda *a, b=b, v=var: b.config(bg=PIXEL_COLOURS[v.get() % 8][1], activebackground=PIXEL_COLOURS[v.get() % 8][1]))
+        self.fx.trace("w", lambda *a: self.show_rows())
         self.mode.trace("w", lambda *a: self.show_rows())
         self.show_rows()
         self.update_swatch()
@@ -309,13 +334,18 @@ class LightPanel(tk.Frame):
         shown = list(self.rows.get(mode, []))
         if mode == "fx" and not self.rgb:
             shown = self.rows.get("cct", []) + shown     # C 系列的特效可以调色温，所以色温滑块留着
+        if mode == "fx" and self.fx_kind() == "pixel":
+            shown = shown + self.rows["pixel"]
         for row in shown:
             row.pack(fill="x", pady=2)
         self.fit_speed()
 
+    def fx_kind(self):
+        return FX[self.family][max(1, min(len(FX[self.family]), self.fx.get())) - 1][2]
+
     def fit_speed(self):
         """像素特效的速率只有 3 档，其他特效 5 档：换特效时调整速率滑块的范围"""
-        kind = FX[self.family][max(1, min(len(FX[self.family]), self.fx.get())) - 1][2]
+        kind = self.fx_kind()
         self.speed_slider.hi = 3 if kind == "pixel" else 5
         if self.fx_speed.get() > self.speed_slider.hi:
             self.fx_speed.set(self.speed_slider.hi)
@@ -410,7 +440,7 @@ class LightPanel(tk.Frame):
             self.bri.set(FAN_OFF_MAX)            # 风扇关着：亮度最多 20%
         if self.mode.get() == "fx":
             data = cmd_fx(self.tid, self.family, self.fx.get(), self.bri.get(), self.fx_speed.get(), self.cct.get(),
-                          self.fx_loop.get())
+                          self.fx_loop.get(), (self.px1.get(), self.px2.get(), self.px3.get()))
         elif self.mode.get() == "hsi":
             data = cmd_hsi(self.tid, self.hue.get(), self.sat.get(), self.bri.get())
         else:
@@ -613,9 +643,51 @@ def apply_win98_style(root):
                          indicatorforeground=TEXT, indicatorbackground=FIELD)
             st.map(w, indicatorcolor=[("selected", FIELD)], indicatorbackground=[("selected", FIELD)])
         st.configure("TCombobox", bordercolor=SHADOW, lightcolor=FIELD, darkcolor=FIELD)
+    st.layout("Round.TCheckbutton", st.layout("TRadiobutton"))     # 圆形的勾选框：借用单选按钮的圆点
+    st.configure("Step.TButton", padding=(1, 1))
     st.configure("Horizontal.TScale", background=SILVER, troughcolor=SILVER, sliderrelief="raised",
                  borderwidth=2, sliderthickness=14, sliderlength=11)
     return font
+
+
+class Toggle(tk.Canvas):
+    """左右拨动的小开关。Win98 主题：凹槽里一个凸起的方钮；扁平主题：圆角药丸形"""
+    W, H = 34, 18
+
+    def __init__(self, master, var, command=None):
+        tk.Canvas.__init__(self, master, width=self.W, height=self.H, highlightthickness=0, bd=0, bg=SILVER, cursor="hand2")
+        self.var, self.command = var, command
+        self.bind("<Button-1>", self._click)
+        var.trace("w", lambda *a: self.winfo_exists() and self.redraw())
+        self.redraw()
+
+    def _click(self, e):
+        self.var.set(not self.var.get())
+        if self.command:
+            self.command()
+
+    def redraw(self):
+        self.delete("all")
+        on, w, h = bool(self.var.get()), self.W, self.H
+        if FLAT:
+            fill = NAVY if on else SHADOW
+            self.create_oval(0, 0, h, h, fill=fill, outline=fill)
+            self.create_oval(w - h - 1, 0, w - 1, h, fill=fill, outline=fill)
+            self.create_rectangle(h // 2, 0, w - h // 2 - 1, h, fill=fill, outline=fill)
+            x = w - h + 2 if on else 3
+            self.create_oval(x, 3, x + h - 6, h - 3, fill="#ffffff", outline="#ffffff")
+            return
+        fill = NAVY if on else FIELD                               # 凹槽：开 = 标题栏的颜色
+        self.create_rectangle(0, 0, w - 1, h - 1, fill=fill, outline=fill)
+        self.create_line(0, h - 1, 0, 0, w - 1, 0, fill=SHADOW)
+        self.create_line(1, h - 2, 1, 1, w - 2, 1, fill=DARK)
+        self.create_line(0, h - 1, w - 1, h - 1, w - 1, 0, fill=WHITE)
+        l = w - 16 if on else 2                                    # 凸起的方钮
+        r, t, b = l + 13, 2, h - 3
+        self.create_rectangle(l, t, r, b, fill=SILVER, outline=SILVER)
+        self.create_line(l, b, l, t, r, t, fill=WHITE)
+        self.create_line(l + 1, b - 1, r - 1, b - 1, r - 1, t + 1, fill=SHADOW)
+        self.create_line(l, b, r, b, r, t - 1, fill=DARK)
 
 
 class ToggleSwitch(tk.Button):
@@ -767,7 +839,7 @@ class App:
         LANG = prefs.get("lang") if prefs.get("lang") in ("zh", "en") else system_lang()
         theme = prefs.get("theme") if prefs.get("theme") in THEMES else "Windows 标准"
         _, SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG, FLAT = THEMES[theme]
-        root.title(L("SIRUI 灯控制", "SIRUI Lights"))
+        root.title(L("SIRUI 灯控", "SIRUI Lights"))
         root.minsize(780, 0)                     # 太窄的话红、橙、黄几个预设色块会挤在一起
         self.ui_queue = queue.Queue()
         self.bridge = Bridge(self.ui_queue)
@@ -781,7 +853,7 @@ class App:
     def set_lang(self, lang):
         global LANG
         LANG = lang
-        self.root.title(L("SIRUI 灯控制", "SIRUI Lights"))
+        self.root.title(L("SIRUI 灯控", "SIRUI Lights"))
         self.set_theme(None)                     # 借换主题的流程把界面按新语言重建一遍
 
     def set_theme(self, name):
@@ -838,7 +910,7 @@ class App:
             self.small_icon = tk.PhotoImage(data=ICON_PNG_32).subsample(2)    # 16×16
         except tk.TclError:
             self.small_icon = None
-        self.banner = TitleBar(self.win, L("SIRUI 灯控制", "SIRUI Lights"), icon=self.small_icon, height=28)
+        self.banner = TitleBar(self.win, L("SIRUI 灯控", "SIRUI Lights"), icon=self.small_icon, height=28)
         self.banner.pack(side="top", fill="x", padx=1, pady=(1, 0))
         # 标题栏右上角：日志 / 主题 / 语言
         look = dict(title_button_look(), font=font, padx=6, pady=0)
@@ -869,7 +941,7 @@ class App:
         allf.pack(fill="x", padx=10, pady=(10, 0))
         scale = root.winfo_fpixels("1i") / 96.0                   # 高分屏下开关跟着放大
         sw = ttk.Frame(allf)
-        sw.grid(row=0, column=0, rowspan=5, sticky="nw", padx=(0, 14))
+        sw.grid(row=0, column=0, rowspan=6, sticky="nw", padx=(0, 14))
         self.master_switch = ToggleSwitch(sw, command=self.all_power, value=True, scale=scale)
         self.master_switch.pack()
 
@@ -906,6 +978,21 @@ class App:
             sliders[r].grid(row=r, column=2, sticky="ew", pady=2)
         # 换色相时饱和度滑块的颜色跟着变；换饱和度时预设色块的深浅跟着变
         self.all_hue.trace("w", lambda *a: sliders[4].redraw())
+        # 特效：只列出每种灯都有的那几个（按名字对）
+        shared = [e for e in FX["T"] if all(any(x[0] == e[0] for x in fam) for fam in FX.values())]
+        ttk.Label(allf, text=L("特效", "Effect")).grid(row=5, column=1, sticky="w", padx=(0, 8), pady=(6, 0))
+        fxrow = ttk.Frame(allf)
+        fxrow.grid(row=5, column=2, sticky="w", pady=(6, 0))
+        box = ttk.Combobox(fxrow, values=[L(e[0], e[1]) for e in shared], width=L(14, 22), state="readonly")
+        box.pack(side="left")
+        box.set(L("选一个 …", "Choose …"))
+        box.bind("<<ComboboxSelected>>", lambda e: (box.selection_clear(), self.all_fx(shared[box.current()][0])))
+
+        def step(d):
+            box.current((box.current() + d) % len(shared) if box.current() >= 0 else 0)
+            self.all_fx(shared[box.current()][0])
+        for text, d in (("◀", -1), ("▶", 1)):
+            ttk.Button(fxrow, text=text, width=2, style="Step.TButton", command=lambda d=d: step(d)).pack(side="left", padx=(2, 0))
         self.all_sat.trace("w", lambda *a: self.hue_presets.redraw())
 
         self.panels = []
@@ -1002,6 +1089,14 @@ class App:
         for p in self.panels:
             p.bri.set(bri)
             p.send_light()                       # 按各自当前模式重发（白光或彩色），只是亮度变了
+
+    def all_fx(self, zh_name):
+        """批量特效：每盏灯切到自己列表里同名的那个特效（各自亮度、速率不变）"""
+        for p in self.panels:
+            for n, e in enumerate(FX[p.family], start=1):
+                if e[0] == zh_name:
+                    p.fx.set(n)
+                    p.start_fx()
 
     def all_colour(self, hue, sat):
         """批量彩色：所有能调彩色的灯切到彩色模式，设成同一个色相/饱和度（各自亮度不变）"""
