@@ -13,6 +13,7 @@ from bleak import BleakClient, BleakScanner
 
 FFF2 = "0000fff2-0000-1000-8000-00805f9b34fb"   # 控制命令
 FFE2 = "0000ffe2-0000-1000-8000-00805f9b34fb"   # 握手
+FFE1 = "0000ffe1-0000-1000-8000-00805f9b34fb"   # 灯主动回报的消息（如 AT+SETADCV=095，疑似电量）
 MFR_ID = 0x4C57                                  # 广播里的厂商 ID（ASCII "WL"）
 
 # 可选：MAC → (目标ID, 系列, 型号)。正常情况下靠灯名（如 T60X-1A2B）就能认出灯，不需要填。
@@ -67,6 +68,7 @@ class Link:
         self._last_status = None
         self._busy = False
         self._rescan_soon = False
+        self._adcv = None
         self.paused = False          # True = 用户点了"断开"
 
     # ---------------------------------------------------------------- 对外
@@ -198,6 +200,11 @@ class Link:
             await c.connect()
             await c.write_gatt_char(FFF2, b"\xe1", response=False)                       # 初始化
             await c.write_gatt_char(FFE2, bytes.fromhex("fe1d001d3a"), response=False)    # 握手
+            try:
+                self._adcv = None
+                await c.start_notify(FFE1, lambda _, d, name=name: self._on_report(name, d))   # 订阅回报；失败也不影响控制
+            except Exception as e:
+                self.on_log("订阅灯的回报失败（不影响控制）：%r" % e)
             old, self.client, self.hub = self.client, c, (tid, s["family"])
             if old and old is not c:
                 try:
@@ -212,6 +219,13 @@ class Link:
             self._busy = False
             self._status()
             self.wake.set()
+
+    def _on_report(self, name, data):
+        """灯回报的 AT+SETADCV=xxx：含义还没确认（疑似电量百分比），先只记到日志里，数值变了才记"""
+        m = re.search(rb"AT\+SETADCV=(\d{3})", bytes(data))
+        if m and m.group(1) != self._adcv:
+            self._adcv = m.group(1)
+            self.on_log("%s 回报 ADCV=%d（疑似电量）" % (name, int(self._adcv)))
 
     def _on_disconnect(self, c):
         if c is self.client:

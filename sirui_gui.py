@@ -52,6 +52,10 @@ def cmd_hsi(tid, hue, sat, bri):
 
 
 # ---------------------------------------------------------- 蓝牙后台线程 ------
+# 额定最大功率（瓦），来自 SIRUI 官网规格。灯不会回报实际功耗，界面上显示的是"额定功率 × 亮度"的估算值
+RATED_W = {"T60X": 20, "C60X": 60}
+
+
 class Bridge:
     """在独立线程里跑 asyncio + Link；界面线程只通过 send()/pause() 和它打交道"""
 
@@ -93,12 +97,14 @@ class TitleBar(tk.Canvas):
 
     def __init__(self, master, text, icon=None, height=20):
         tk.Canvas.__init__(self, master, width=100, height=height, highlightthickness=0, bd=0, bg="#000080")
-        self.text, self.icon, self.active = text, icon, True
+        self.text, self.icon, self.active, self.right = text, icon, True, ""
         self.bind("<Configure>", lambda e: self._draw())
 
-    def set(self, text=None, active=None):
+    def set(self, text=None, active=None, right=None):
         if text is not None:
             self.text = text
+        if right is not None:
+            self.right = right                                     # 标题栏右侧的小字（估算功耗）
         if active is not None:
             self.active = active
         self._draw()
@@ -113,6 +119,8 @@ class TitleBar(tk.Canvas):
             self.create_image(x, h // 2, image=self.icon, anchor="w")
             x += self.icon.width() + 4
         self.create_text(x, h // 2, text=self.text, fill=fg, anchor="w", font=self.app_font())
+        if self.right:
+            self.create_text(w - 5, h // 2, text=self.right, fill=fg, anchor="e", font=self.app_font())
 
     def app_font(self):
         f = self.option_get("font", "") or "TkDefaultFont"
@@ -127,9 +135,10 @@ class TitleBar(tk.Canvas):
 
 
 class LightPanel(tk.Frame):
-    def __init__(self, master, app, tid, name, rgb, cct_range):
+    def __init__(self, master, app, tid, name, rgb, cct_range, rated=None):
         tk.Frame.__init__(self, master, bg=SILVER, relief="groove", bd=2)   # 和"全部灯"一样的凹缝外框
         self.app, self.tid, self.rgb, self.name, self.cct_range = app, tid, rgb, name, cct_range
+        self.rated, self.online = rated, False                     # rated = 额定瓦数（不认识的型号是 None）
         self.title = TitleBar(self, name + "  -  离线")
         self.title.set(active=False)
         self.title.pack(fill="x", padx=1, pady=1)
@@ -160,6 +169,19 @@ class LightPanel(tk.Frame):
             self._slider("色相 °", self.hue, 0, 360)
             self._slider("饱和度 %", self.sat, 0, 100)
         self.update_swatch()
+        for v in (self.on, self.bri):
+            v.trace("w", lambda *a: self.update_power())           # 开关或亮度一变就重算估算功耗
+
+    def watts(self):
+        """估算功耗（瓦）：额定功率 × 亮度。离线、型号不认识时返回 None"""
+        if self.rated is None or not self.online:
+            return None
+        return self.rated * self.bri.get() / 100.0 if self.on.get() else 0.0
+
+    def update_power(self):
+        w = self.watts()
+        self.title.set(right="" if w is None else "≈ %s W" % fmt_w(w))
+        self.app.update_total()
 
     def _slider(self, label, var, lo, hi, step=1):
         row = ttk.Frame(self.body)
@@ -191,7 +213,9 @@ class LightPanel(tk.Frame):
         val.config(text=str(var.get()))
 
     def set_online(self, online):
+        self.online = online
         self.title.set(text=self.name if online else self.name + "  -  离线", active=online)
+        self.update_power()
 
     def update_swatch(self):
         """小色块只表示颜色/色温，不随亮度变暗；关灯时显示灰色"""
@@ -223,6 +247,11 @@ class LightPanel(tk.Frame):
 
 
 SILVER, NAVY, WHITE, SHADOW = "#c0c0c0", "#000080", "#ffffff", "#808080"   # Win98 的配色
+
+
+def fmt_w(w):
+    """瓦数：10 W 以下保留一位小数（1% 亮度时只有零点几瓦）"""
+    return "%.1f" % w if w < 10 else "%d" % round(w)
 
 # ---------------------------------------------------------------- 显示用的颜色
 def hexrgb(r, g, b):
@@ -507,6 +536,10 @@ class App:
         self.btn.pack(side="right", padx=(4, 0))
         self.log_btn = ttk.Button(bar, text="显示日志", command=self.toggle_log)   # 日志默认隐藏
         self.log_btn.pack(side="right", padx=(4, 0))
+        pcell = tk.Frame(bar, bg=SILVER, relief="sunken", bd=1)      # 第二个状态格：估算总功耗
+        pcell.pack(side="right", fill="y", padx=(2, 0))
+        self.total = ttk.Label(pcell, text="", width=18, anchor="center")
+        self.total.pack(side="left", padx=2)
         self._set_dot(False)
 
         # 顶部：Win98 风格的蓝色标题条
@@ -600,7 +633,8 @@ class App:
             info = lights[tid]
             fam = FAMILIES.get(info["family"], FAMILIES["T"])
             name = "%s (%s)" % (info["model"], tid.upper())
-            self.panels.append(LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"]))
+            self.panels.append(LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"],
+                                          rated=RATED_W.get(info["model"])))
             self.write_log("发现 %s" % name)
         self.panels.sort(key=lambda p: (p.name, p.tid))
         self.empty.grid_remove()
@@ -628,6 +662,13 @@ class App:
             text, ok = "经 %s 连接，可控制 %d / %d 盏" % (names.get(st["hub"], st["hub"]), n, len(self.panels)), True
         self.status.config(text=text)
         self._set_dot(ok)
+
+    def update_total(self):
+        """状态栏里的估算总功耗 = 所有在线灯的估算功耗之和"""
+        if not hasattr(self, "total") or not hasattr(self, "panels"):
+            return
+        ws = [w for w in (p.watts() for p in self.panels) if w is not None]
+        self.total.config(text="估算功耗 ≈ %s W" % fmt_w(sum(ws)) if ws else "")
 
     def all_power(self, on):
         for p in self.panels:
