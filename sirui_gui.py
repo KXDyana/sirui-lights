@@ -257,10 +257,6 @@ class LightPanel(tk.Frame):
         fx_box.current(0)
         self.fx.trace("w", lambda *a: fx_box.current(max(0, min(len(names), self.fx.get()) - 1)))   # 换主题恢复设置时同步
         fx_box.bind("<<ComboboxSelected>>", lambda e: (fx_box.selection_clear(), self.fx.set(fx_box.current() + 1), self.start_fx()))
-        ttk.Label(top, text=L("速率", "Speed")).pack(side="left", padx=(10, 0))
-        sp_box = ttk.Combobox(top, textvariable=self.fx_speed, values=list(range(1, 6)), width=2, state="readonly")
-        sp_box.pack(side="left", padx=(4, 0))
-        sp_box.bind("<<ComboboxSelected>>", lambda e: (sp_box.selection_clear(), self.start_fx()))   # 选了就播放
         self.swatch = tk.Canvas(top, width=36, height=18, **edge("sunken"))
         self.swatch.pack(side="right")
 
@@ -271,6 +267,8 @@ class LightPanel(tk.Frame):
             self._slider(L("品绿 ±", "Green/Mag ±"), self.gm, -50, 50, mode="cct")    # 只有 T60X 支持
             self._slider(L("色相 °", "Hue °"), self.hue, 0, 360, mode="hsi")
             self._slider(L("饱和度 %", "Saturation %"), self.sat, 0, 100, mode="hsi")
+        self.speed_slider = self._slider(L("速率", "Speed"), self.fx_speed, 1, 5, mode="fx")
+        self.fx.trace("w", lambda *a: self.fit_speed())
         self.mode.trace("w", lambda *a: self.show_rows())
         self.show_rows()
         self.update_swatch()
@@ -278,15 +276,24 @@ class LightPanel(tk.Frame):
             v.trace("w", lambda *a: self.update_power())           # 开关或亮度一变就重算估算功耗
 
     def show_rows(self):
-        """只显示当前模式用得上的滑块：白光 → 色温/品绿，彩色 → 色相/饱和度，特效 → 亮度（C 系列加色温）"""
+        """只显示当前模式用得上的滑块：白光 → 色温/品绿，彩色 → 色相/饱和度，特效 → 亮度和速率（C 系列加色温）"""
         for rows in self.rows.values():
             for row in rows:
                 row.pack_forget()
         mode = self.mode.get()
+        shown = list(self.rows.get(mode, []))
         if mode == "fx" and not self.rgb:
-            mode = "cct"                         # C 系列的特效可以调色温，所以色温滑块留着
-        for row in self.rows.get(mode, []):
+            shown = self.rows.get("cct", []) + shown     # C 系列的特效可以调色温，所以色温滑块留着
+        for row in shown:
             row.pack(fill="x", pady=2)
+
+    def fit_speed(self):
+        """像素特效的速率只有 3 档，其他特效 5 档：换特效时调整速率滑块的范围"""
+        kind = FX[self.family][max(1, min(len(FX[self.family]), self.fx.get())) - 1][2]
+        self.speed_slider.hi = 3 if kind == "pixel" else 5
+        if self.fx_speed.get() > self.speed_slider.hi:
+            self.fx_speed.set(self.speed_slider.hi)
+        self.speed_slider.redraw()
 
     def watts(self):
         """估算功耗（瓦）：额定功率 × 亮度。离线、型号不认识时返回 None"""
@@ -334,6 +341,7 @@ class LightPanel(tk.Frame):
             self.sat_slider = s
         var.trace("w", lambda *a: val.config(text=str(int(float(var.get())))))   # 预设按钮改值时也刷新数字
         val.config(text=str(var.get()))
+        return s
 
     def set_online(self, online, battery=None):
         self.online, self.battery = online, battery
