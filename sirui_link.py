@@ -22,8 +22,11 @@ KNOWN = {}
 FAMILY_OF = {tid: fam for tid, fam, model in KNOWN.values()}
 NAME_RE = re.compile(r"^(([TC])\d+X)-([0-9A-F]{4})$")   # 例如 T60X-1A2B、C60X-3C4D
 SEEN_TIMEOUT = 45                                         # 超过这么多秒没看到广播，就当它离线
-SCAN_EVERY = 12                                           # 每隔几秒扫描一次
-SCAN_FOR = 4                                              # 每次扫几秒
+SCAN_EVERY = 12                                           # 已连上时，每隔几秒扫描一次
+SCAN_EVERY_IDLE = 1.5                                     # 还没连上时，扫得勤一点
+SCAN_FOR = 4                                              # 每次最多扫几秒
+EARLY_C = 0.8                                             # 没连上时：看到 C 系列，扫这么久就够了，马上去连
+EARLY_ANY = 1.8                                           # 没连上时：只看到 T 系列，多等一会儿看 C 来不来
 
 
 def classify(dev, adv):
@@ -60,8 +63,10 @@ class Link:
         self.hub = None              # (tid, family)
         self.pending = {}            # key -> (tid, bytes)
         self.wake = asyncio.Event()
+        self.kick = None             # 叫醒扫描循环（断线、取消暂停时用），在 run() 里创建
         self._last_status = None
         self._busy = False
+        self._rescan_soon = False
         self.paused = False          # True = 用户点了"断开"
 
     # ---------------------------------------------------------------- 对外
@@ -92,12 +97,15 @@ class Link:
                 pass
         self._status()
         self.wake.set()
+        if not paused and self.kick:
+            self.kick.set()                                   # 取消暂停：立刻扫描重连
 
     @property
     def connected(self):
         return bool(self.client and self.client.is_connected and self.hub)
 
     async def run(self):
+        self.kick = asyncio.Event()
         await asyncio.gather(self._scan_loop(), self._sender())
 
     # ---------------------------------------------------------------- 内部
@@ -128,15 +136,39 @@ class Link:
     async def _scan_loop(self):
         while True:
             if not self._busy:
+                was_connected, start = self.connected, time.monotonic()
                 try:
                     async with BleakScanner(detection_callback=self._on_adv):
-                        await asyncio.sleep(SCAN_FOR)
+                        await self._scan_window(start)
                 except Exception as e:
                     self.on_log("扫描出错：%r" % e)
                 await self._choose_hub()
+                if not was_connected and self.connected:
+                    self._rescan_soon = True                  # 刚连上：很快再扫一轮，把其他灯补全
             self._status()
             self.wake.set()
-            await asyncio.sleep(SCAN_EVERY)
+            if self._rescan_soon:
+                self._rescan_soon, wait = False, 2
+            else:
+                wait = SCAN_EVERY if (self.connected or self.paused) else SCAN_EVERY_IDLE
+            self.kick.clear()
+            try:
+                await asyncio.wait_for(self.kick.wait(), wait)   # 断线时会被提前叫醒
+            except asyncio.TimeoutError:
+                pass
+
+    async def _scan_window(self, start):
+        """扫描最多 SCAN_FOR 秒；还没连上时，一看到合适的灯就提前结束"""
+        while True:
+            await asyncio.sleep(0.1)
+            t = time.monotonic() - start
+            if t >= SCAN_FOR:
+                return
+            if self.connected or self.paused:
+                continue                                      # 已连上：慢慢扫，把灯都看全
+            fams = {s["family"] for s in self.seen.values() if s["t"] >= start}
+            if ("C" in fams and t >= EARLY_C) or (fams and t >= EARLY_ANY):
+                return
 
     async def _choose_hub(self):
         if self.paused:
@@ -161,7 +193,8 @@ class Link:
         try:
             name = "%s-%s" % (s["model"], tid.upper())
             self.on_log("正在连接 %s …" % name)
-            c = BleakClient(s["dev"], disconnected_callback=self._on_disconnect)
+            c = BleakClient(s["dev"], disconnected_callback=self._on_disconnect,
+                            winrt={"use_cached_services": True})   # Windows：用缓存的服务表，省掉重新读取
             await c.connect()
             await c.write_gatt_char(FFF2, b"\xe1", response=False)                       # 初始化
             await c.write_gatt_char(FFE2, bytes.fromhex("fe1d001d3a"), response=False)    # 握手
@@ -185,6 +218,8 @@ class Link:
             self.on_log("连接断开")
             self.client, self.hub = None, None
             self._status()
+            if self.kick:
+                self.kick.set()                               # 立刻重新扫描、重连
 
     async def _sender(self):
         while True:
