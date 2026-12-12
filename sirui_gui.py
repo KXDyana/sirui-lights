@@ -227,7 +227,7 @@ class LightPanel(tk.Frame):
                    id(self.cct): show_cct,                                          # 色温：暖 → 冷
                    id(self.gm): lambda g: show_hsi(120 if g < 0 else 300, abs(g) * 1.2)}.get(id(var))   # 品绿：绿 → 白 → 品红
         s = ColorSlider(row, var, lo, hi, step=step, colours=colours, command=changed)
-        s.pack(side="left", fill="x", expand=True, padx=6)
+        s.pack(side="left", padx=6)                    # 长度固定（见 ColorSlider），窗口变大时不跟着拉长
         if var is self.hue:
             self.hue.trace("w", lambda *a: self.sat_slider.redraw() if hasattr(self, "sat_slider") else None)
         if var is self.sat:
@@ -296,7 +296,7 @@ class ColorSlider(tk.Canvas):
     INSET, TRACK_H, THUMB_W, THUMB_H = 16, 8, 11, 20      # 左右留 16 像素，0° 的红色预设块才能正好对准刻度
 
     def __init__(self, master, var, lo, hi, step=1, colours=None, command=None, inset=None):
-        tk.Canvas.__init__(self, master, width=120, height=self.THUMB_H + 2, highlightthickness=0, bd=0, bg=SILVER)
+        tk.Canvas.__init__(self, master, width=210, height=self.THUMB_H + 2, highlightthickness=0, bd=0, bg=SILVER)
         self.var, self.lo, self.hi, self.step, self.colours, self.command = var, lo, hi, step, colours, command
         if inset is not None:
             self.INSET = inset
@@ -592,7 +592,7 @@ class App:
             for c, (text, cmd) in enumerate(buttons):
                 ttk.Button(strip, text=text, width=4, command=cmd).grid(row=0, column=c, sticky="ew", padx=2)
                 strip.columnconfigure(c, weight=1, uniform="r%d" % r)    # 同一行的按钮平分宽度
-        allf.columnconfigure(2, weight=1)         # 两行按钮等宽并上下对齐
+        allf.columnconfigure(2, minsize=540)      # 固定宽度：按钮、色块、滑块上下对齐，窗口变大时不跟着拉长
 
         # 彩色：一排颜色预设 + 色相/饱和度滑块，作用于所有能调彩色的灯（C 系列只有白光，不受影响）
         ttk.Label(allf, text="彩色").grid(row=2, column=1, sticky="w", padx=(0, 8), pady=3)
@@ -622,8 +622,8 @@ class App:
         self.panels = []
         self.grid = ttk.Frame(self.win, padding=10)
         self.grid.pack(fill="both", expand=True)
-        self.grid.columnconfigure(0, weight=1, uniform="panels")
-        self.grid.columnconfigure(1, weight=1, uniform="panels")
+        self.grid.columnconfigure(0, uniform="panels")             # 两列等宽，但不随窗口拉伸
+        self.grid.columnconfigure(1, uniform="panels")
         self.empty = ttk.Label(self.grid, text="还没有发现灯 —— 打开灯、关掉手机上的 SIRUI app，稍等几秒", anchor="center")
         self.empty.grid(row=0, column=0, columnspan=2, pady=30)
 

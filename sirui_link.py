@@ -61,7 +61,7 @@ class Link:
     def __init__(self, on_status=None, on_log=None):
         self.on_status = on_status or (lambda s: None)
         self.on_log = on_log or (lambda m: None)
-        self.seen = {}               # tid -> {"dev", "family", "model", "named", "first", "t", "rssi"}
+        self.seen = {}               # tid -> {"dev", "family", "model", "named", "heard", "t", "rssi"}
         self.clients = {}            # tid -> 已连上的 BleakClient
         self.battery = {}            # tid -> 电量百分比（灯自己回报的）
         self.pending = {}            # key -> (tid, bytes)
@@ -107,6 +107,7 @@ class Link:
     async def set_paused(self, paused):
         """暂停：全部断开并且不再自动连接（让手机 app 或别的程序用）"""
         self.paused = paused
+        self.on_log("手动断开" if paused else "恢复自动连接")
         if paused:
             old, self.clients, self.battery = self.clients, {}, {}
             for c in old.values():
@@ -126,7 +127,7 @@ class Link:
     # ---------------------------------------------------------------- 内部
     def _known(self, s, now):
         """这盏灯的型号确定了吗：读到了灯名，或者等了一会儿名字还是没来（那就按默认的 T 系列处理）"""
-        return s["named"] or now - s["first"] > UNNAMED_GRACE
+        return s["named"] or s["heard"] > UNNAMED_GRACE
 
     def _status(self):
         now = time.monotonic()
@@ -150,8 +151,8 @@ class Link:
         named = model != "SIRUI"
         if old and old["named"] and not named:
             fam, model, named = old["family"], old["model"], True     # 这次广播没带名字：沿用之前读到的
-        self.seen[tid] = {"dev": dev, "family": fam, "model": model, "named": named,
-                          "first": old["first"] if old else now, "t": now,
+        heard = old["heard"] + min(now - old["t"], 1.0) if old else 0.0   # 累计"听到它广播"的时间（不算没在扫描的空档）
+        self.seen[tid] = {"dev": dev, "family": fam, "model": model, "named": named, "heard": heard, "t": now,
                           "rssi": getattr(adv, "rssi", None) or -100}
         if old is None or (old["model"], old["named"]) != (model, named) or now - old["t"] >= SEEN_TIMEOUT:
             self._status()                                    # 新出现 / 刚读到名字 / 离线后又回来：马上通知界面
@@ -198,15 +199,20 @@ class Link:
         while True:
             await asyncio.sleep(0.1)
             t = time.monotonic() - start
-            if t >= SCAN_FOR or self.paused or (t >= EARLY and self._targets(start)):
+            if t >= SCAN_FOR or self.paused:
+                return
+            now = time.monotonic()
+            waiting = any(s["t"] >= start and not self._known(s, now) for s in self.seen.values())   # 还有灯的名字没到
+            if t >= EARLY and self._targets(start) and not waiting:
                 return
 
     async def _connect(self, tid, s):
         """连上一盏灯，成功返回 1，失败返回 0"""
         name = "%s-%s" % (s["model"], tid.upper())
+        c = None
+        self.on_log("正在连接 %s …" % name)
         try:
-            c = BleakClient(s["dev"], disconnected_callback=lambda c, tid=tid: self._on_disconnect(tid, c),
-                            winrt={"use_cached_services": True})   # Windows：用缓存的服务表，省掉重新读取
+            c = BleakClient(s["dev"], disconnected_callback=lambda c, tid=tid: self._on_disconnect(tid, c))
             await c.connect()
             await c.write_gatt_char(FFF2, b"\xe1", response=False)                       # 初始化
             await c.write_gatt_char(FFE2, bytes.fromhex("fe1d001d3a"), response=False)    # 握手
@@ -225,6 +231,11 @@ class Link:
         except Exception as e:
             self.on_log("连接 %s 失败：%r" % (name, e))
             s["t"] = 0                                        # 等下次扫描再看到它才重试
+            try:
+                if c:
+                    await c.disconnect()                      # 别留着半截连接占住这盏灯
+            except Exception:
+                pass
             return 0
         finally:
             self._status()
@@ -243,7 +254,10 @@ class Link:
             self._status()
 
     def _on_disconnect(self, tid, c):
-        if self.clients.get(tid) is c:
+        if self.clients.get(tid) is not c:
+            if not self.paused:
+                self.on_log("（%s 的一个旧连接关闭了）" % tid.upper())
+        else:
             del self.clients[tid]
             self.battery.pop(tid, None)
             if tid in self.seen:
