@@ -6,6 +6,8 @@ An unofficial, retro **Windows 98–style** desktop controller for **SIRUI T60X 
 
 ![Screenshot](docs/screenshot.png)
 
+![Modern dark theme, English](docs/screenshot-modern-dark.png)
+
 > ⚠️ This is a personal hobby project. It is **not affiliated with, endorsed by, or supported by SIRUI**. The Bluetooth protocol was worked out by observing the official app's traffic. Use at your own risk.
 
 ## Download
@@ -26,8 +28,9 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
   - colour presets, hue and saturation
 - **Offline lights are easy to spot:** an online light's title bar is blue and an offline one's is grey, like active and inactive Win98 windows.
 - **Battery level** of each light, and **estimated power draw** per light and in total (rated power × brightness; the lights don't report real consumption).
-- **Effects** by number (1–12) with speed 1–5; the names aren't mapped yet, and they are untested on the T60X.
-- **Colour schemes** in the spirit of Win98's Appearance tab, including a dark one (the "主题" button).
+- **Effects** with speed 1–5. The names follow the order in SIRUI's app and haven't been checked one by one; the T60X's pixel effects aren't supported yet.
+- **Themes:** six Win98-style colour schemes plus modern light and dark themes.
+- **English and Chinese UI**, picked from the system language and switchable from the title bar.
 - Each light is set to **2500 K and 1 %** the first time the app reaches it. The lights can't report their current state, so this keeps the app and the lights in sync.
 
 ## Supported lights
@@ -45,7 +48,6 @@ Other SIRUI lights that advertise a name like `T60X-1A2B` / `C60X-3C4D` will pro
 - **Each light accepts only one connection at a time.** Close the SIRUI phone app before using this app, or use the **断开 (Disconnect)** button here so the phone can connect.
 - The lights don't report their state back, so changes made from the phone app aren't reflected in this app.
 - At very low brightness, pale colours can look purplish. This is a property of the LEDs, not the app.
-- The UI is in Chinese.
 
 ## Build from source
 
@@ -113,8 +115,9 @@ Each light notifies its battery level on `FFE1` as the text `AT+SETADCV=NNN`. On
   - 彩色预设、色相和饱和度
 - **在线状态一眼看出**：在线的灯标题栏是蓝色，离线的是灰色，和 Win98 的活动窗口、非活动窗口一样。
 - **电量和估算功耗**：每盏灯的电量；估算功耗有单盏和总计（额定功率 × 亮度；灯不会回报真实功耗）。
-- **特效**：按编号选（1–12），速率 1–5。编号和名字还没对上，T60X 上未测试。
-- **配色方案**：仿 Win98"外观"里的几套方案，含一套深色（状态栏的"主题"按钮）。
+- **特效**：可调速率 1–5。名字按思锐 app 里的顺序对应，还没有逐个核对；暂不支持 T60X 的像素特效。
+- **主题**：六套 Win98 风格配色，外加现代浅色、现代深色。
+- **中英文界面**：按系统语言自动选择，标题栏右上角可以切换。
 - 本次运行中第一次连上某盏灯时，会把它设成 **2500 K、亮度 1%**。灯无法回报自己的状态，这样能保证界面和灯一致。
 
 ### 支持的灯
