@@ -29,7 +29,7 @@ SCAN_EVERY = 12                                           # 已连上时，每�
 SCAN_EVERY_IDLE = 1.5                                     # 还没连上时，扫得勤一点
 SCAN_FOR = 4                                              # 每次最多扫几秒
 EARLY = 0.8                                               # 扫到还没连的灯时，扫这么久就够了，马上去连
-UNNAMED_GRACE = 2.5                                       # 广播里暂时没带灯名的，先等这么久（名字常常晚一拍才到）
+UNNAMED_GRACE = 0.6                                       # 广播里暂时没带灯名的，稍等一下（有的电脑永远读不到，那就连上后再问灯）
 
 
 def classify(dev, adv):
@@ -69,6 +69,7 @@ class Link:
         self.kick = None             # 叫醒扫描循环（断线、取消暂停时用），在 run() 里创建
         self._last_status = None
         self._raw = {}               # tid -> 上一次的原始回报
+        self.fails = {}              # tid -> 连续连接失败的次数
         self._told_none = False
         self.paused = False          # True = 用户点了"断开"
 
@@ -132,7 +133,8 @@ class Link:
 
     def _status(self):
         now = time.monotonic()
-        tids = sorted(t for t, s in self.seen.items() if self._known(s, now))
+        # 只报告型号已经确定的灯：读到了名字，或者已经试着连过（连上后会问灯要名字）
+        tids = sorted(t for t, s in self.seen.items() if s["named"] or s.get("tried"))
         hub = self.hub
         st = {"hub": hub[0] if hub else None, "paused": self.paused,
               "online": {t: self.online(t) for t in tids},
@@ -154,6 +156,7 @@ class Link:
             fam, model, named = old["family"], old["model"], True     # 这次广播没带名字：沿用之前读到的
         heard = old["heard"] + min(now - old["t"], 1.0) if old else 0.0   # 累计"听到它广播"的时间（不算没在扫描的空档）
         self.seen[tid] = {"dev": dev, "family": fam, "model": model, "named": named, "heard": heard, "t": now,
+                          "tried": bool(old and old.get("tried")),
                           "rssi": getattr(adv, "rssi", None) or -100}
         if old is None or (old["model"], old["named"]) != (model, named) or now - old["t"] >= SEEN_TIMEOUT:
             self._status()                                    # 新出现 / 刚读到名字 / 离线后又回来：马上通知界面
@@ -227,11 +230,16 @@ class Link:
                 except Exception:
                     pass                                      # 问不到就按默认的 T 系列处理
             self.clients[tid] = c
+            s["tried"] = True
+            self.fails.pop(tid, None)
             self._told_none = False
             self.on_log("已连接 %s" % name)
         except Exception as e:
             self.on_log("连接 %s 失败：%r" % (name, e))
             s["t"] = 0                                        # 等下次扫描再看到它才重试
+            self.fails[tid] = self.fails.get(tid, 0) + 1
+            if self.fails[tid] >= 2:
+                s["tried"] = True                             # 连着两次都连不上：先按默认型号显示出来（可以靠别的灯转发）
             try:
                 if c:
                     await c.disconnect()                      # 别留着半截连接占住这盏灯
