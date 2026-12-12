@@ -51,6 +51,14 @@ def cmd_fan(tid, on):
     return frame(tid, 0x20, [1 if on else 0, 0, 0, 0, 0])      # 风扇开关（抓手机 app 的包得到，C60X）
 
 
+def cmd_fx(tid, n, bri, speed):
+    """特效：编号、亮度、速率 1~5（抓 C60X 的包得到）。第二个字节含义还不清楚：抓到的 9 号是 0，1、2 号是 1，先照抄"""
+    return frame(tid, 0x37, [n, 0 if n == 9 else 1, bri, speed, 0])
+
+
+FAN_OFF_MAX = 20     # 关掉风扇时灯自己会把亮度限制在 20%
+
+
 def cmd_hsi(tid, hue, sat, bri):
     return frame(tid, 0x12, [hue & 0xFF, hue >> 8, sat, bri, 0])
 
@@ -114,11 +122,9 @@ def throttled(widget, fn, ms=30):
 
 class TitleBar(tk.Canvas):
     """Win98 标题栏：活动 = 纯藏青色，非活动 = 灰色"""
-    ACTIVE = ("#000080", "#ffffff")
-    INACTIVE = ("#808080", "#c0c0c0")
 
     def __init__(self, master, text, icon=None, height=20):
-        tk.Canvas.__init__(self, master, width=100, height=height, highlightthickness=0, bd=0, bg="#000080")
+        tk.Canvas.__init__(self, master, width=100, height=height, highlightthickness=0, bd=0, bg=NAVY)
         self.text, self.icon, self.active, self.right = text, icon, True, ""
         self.bind("<Configure>", throttled(self, self._draw))
 
@@ -134,7 +140,7 @@ class TitleBar(tk.Canvas):
     def _draw(self):
         self.delete("all")
         w, h = max(self.winfo_width(), 1), int(self["height"])
-        bg, fg = self.ACTIVE if self.active else self.INACTIVE
+        bg, fg = (NAVY, TITLE_FG) if self.active else (SHADOW, SILVER)
         self.configure(bg=bg)                                      # 纯色背景
         x = 4
         if self.icon:
@@ -157,6 +163,8 @@ class TitleBar(tk.Canvas):
 
 
 class LightPanel(tk.Frame):
+    STATE = ("on", "mode", "bri", "cct", "hue", "sat", "gm", "fan", "fx", "fx_speed")   # 换主题时要保留的设置
+
     def __init__(self, master, app, tid, name, rgb, cct_range, rated=None, fan=False):
         tk.Frame.__init__(self, master, bg=SILVER, relief="groove", bd=2)   # 和"全部灯"一样的凹缝外框
         self.app, self.tid, self.rgb, self.name, self.cct_range = app, tid, rgb, name, cct_range
@@ -182,11 +190,21 @@ class LightPanel(tk.Frame):
         if rgb:
             ttk.Radiobutton(top, text="白光", value="cct", variable=self.mode, command=self.send_light).pack(side="left", padx=(16, 0))
             ttk.Radiobutton(top, text="彩色", value="hsi", variable=self.mode, command=self.send_light).pack(side="left")
-        self.fan = tk.BooleanVar(value=True)
+        self.fan, self.has_fan = tk.BooleanVar(value=True), fan
         if fan:                                  # 灯读不回风扇状态，先按"开着"显示；点一下才发命令
-            ttk.Checkbutton(top, text="风扇", variable=self.fan,
-                            command=lambda: self.app.bridge.send((self.tid, "fan"), cmd_fan(self.tid, self.fan.get()))
-                            ).pack(side="left", padx=(16, 0))
+            ttk.Checkbutton(top, text="风扇", variable=self.fan, command=self.send_fan).pack(side="left", padx=(16, 0))
+        # 特效：先按编号选（名字还没对上），亮度用下面的亮度滑块
+        self.fx, self.fx_speed = tk.IntVar(value=1), tk.IntVar(value=5)
+        if rgb:
+            ttk.Radiobutton(top, text="特效", value="fx", variable=self.mode, command=self.send_light).pack(side="left")
+        else:
+            ttk.Label(top, text="特效").pack(side="left", padx=(24, 0))
+        for label, var, hi in (("", self.fx, 12), ("速率", self.fx_speed, 5)):
+            if label:
+                ttk.Label(top, text=label).pack(side="left", padx=(10, 0))
+            box = ttk.Combobox(top, textvariable=var, values=list(range(1, hi + 1)), width=3, state="readonly")
+            box.pack(side="left", padx=(4, 0))
+            box.bind("<<ComboboxSelected>>", lambda e: (e.widget.selection_clear(), self.start_fx()))   # 选了就播放
         self.swatch = tk.Canvas(top, width=36, height=18, highlightthickness=0, relief="sunken", bd=2)
         self.swatch.pack(side="right")
 
@@ -257,7 +275,9 @@ class LightPanel(tk.Frame):
         if not self.on.get():
             self.swatch.config(bg=SHADOW)
             return
-        if self.mode.get() == "hsi":
+        if self.mode.get() == "fx":
+            self.swatch.config(bg=SILVER)        # 特效在变色，不显示固定颜色
+        elif self.mode.get() == "hsi":
             self.swatch.config(bg=show_hsi(self.hue.get(), self.sat.get()))
         else:
             self.swatch.config(bg=show_cct(self.cct.get()))
@@ -268,8 +288,21 @@ class LightPanel(tk.Frame):
         self.app.sync_switch()
 
 
+    def send_fan(self):
+        self.app.bridge.send((self.tid, "fan"), cmd_fan(self.tid, self.fan.get()))
+        if not self.fan.get() and self.bri.get() > FAN_OFF_MAX:
+            self.send_light()                    # 关风扇后亮度上限 20%：把滑块拉回来并重发
+
+    def start_fx(self):
+        self.mode.set("fx")
+        self.send_light()
+
     def send_light(self):
-        if self.mode.get() == "hsi":
+        if self.has_fan and not self.fan.get() and self.bri.get() > FAN_OFF_MAX:
+            self.bri.set(FAN_OFF_MAX)            # 风扇关着：亮度最多 20%
+        if self.mode.get() == "fx":
+            data = cmd_fx(self.tid, self.fx.get(), self.bri.get(), self.fx_speed.get())
+        elif self.mode.get() == "hsi":
             data = cmd_hsi(self.tid, self.hue.get(), self.sat.get(), self.bri.get())
         else:
             data = cmd_cct(self.tid, self.cct.get(), self.bri.get(), self.gm.get())
@@ -281,7 +314,17 @@ class LightPanel(tk.Frame):
 
 
 
-SILVER, NAVY, WHITE, SHADOW = "#c0c0c0", "#000080", "#ffffff", "#808080"   # Win98 的配色
+# 配色方案（仿 Win98"显示属性 → 外观"里的方案）：
+# 名字 → (表面, 标题栏, 高光边, 阴影边, 文字, 最深的边, 输入框底色, 标题栏文字)
+THEMES = {
+    "Windows 标准": ("#c0c0c0", "#000080", "#ffffff", "#808080", "#000000", "#000000", "#ffffff", "#ffffff"),
+    "暴风雨":       ("#c0c0c0", "#800080", "#ffffff", "#808080", "#000000", "#000000", "#ffffff", "#ffffff"),
+    "沙漠":         ("#d5ccbb", "#008080", "#ffffff", "#a89a85", "#000000", "#4d4636", "#ffffff", "#ffffff"),
+    "玫瑰":         ("#cfafb7", "#9f6070", "#f0dfe3", "#9f6070", "#000000", "#4f2f38", "#ffffff", "#ffffff"),
+    "南瓜":         ("#d8b890", "#a04000", "#f4e4cc", "#987040", "#000000", "#402800", "#fff8e8", "#ffffff"),
+    "夜间":         ("#3c3c3c", "#000080", "#707070", "#1c1c1c", "#e0e0e0", "#000000", "#202020", "#ffffff"),
+}
+SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG = THEMES["Windows 标准"]   # 当前方案（换主题时整体替换）
 
 
 def fmt_w(w):
@@ -344,7 +387,7 @@ class ColorSlider(tk.Canvas):
             self.create_rectangle(x0, y0, x1, y1, fill=SILVER, outline=SILVER, tags="track")
         # 凹槽的 3D 边：左上深、右下浅
         self.create_line(x0, y1, x0, y0, x1, y0, fill=SHADOW, tags="track")
-        self.create_line(x0 + 1, y1 - 1, x0 + 1, y0 + 1, x1 - 1, y0 + 1, fill="#404040", tags="track")
+        self.create_line(x0 + 1, y1 - 1, x0 + 1, y0 + 1, x1 - 1, y0 + 1, fill=DARK, tags="track")
         self.create_line(x0, y1, x1, y1, x1, y0, fill=WHITE, tags="track")
         self._draw_thumb()
 
@@ -358,7 +401,7 @@ class ColorSlider(tk.Canvas):
         self.create_rectangle(l, t, r, b, fill=SILVER, outline=SILVER, tags="thumb")
         self.create_line(l, b, l, t, r, t, fill=WHITE, tags="thumb")             # 凸起：左上白
         self.create_line(l + 1, b - 1, r - 1, b - 1, r - 1, t + 1, fill=SHADOW, tags="thumb")
-        self.create_line(l, b, r, b, r, t - 1, fill="black", tags="thumb")       # 右下黑
+        self.create_line(l, b, r, b, r, t - 1, fill=DARK, tags="thumb")       # 右下黑
 
 
 class HuePresets(ColorSlider):
@@ -386,7 +429,7 @@ class HuePresets(ColorSlider):
             c = show_hsi(h, self.sat())
             self.create_rectangle(l, 2, r, 22, fill=c, outline=c)
             self.create_line(l, 22, l, 2, r, 2, fill=WHITE)            # 凸起的按钮边
-            self.create_line(l, 22, r, 22, r, 1, fill="black")
+            self.create_line(l, 22, r, 22, r, 1, fill=DARK)
             self.create_line(l + 1, 21, r - 1, 21, r - 1, 3, fill=SHADOW)
 
     def _click(self, e):
@@ -411,15 +454,23 @@ def apply_win98_style(root):
     st.theme_use("alt" if "alt" in st.theme_names() else "classic")   # Tk 自带的仿 Windows 95 主题
     root.configure(bg=SILVER)
     root.option_add("*Font", font)
-    st.configure(".", background=SILVER, foreground="black", font=font,
-                 troughcolor=SILVER, selectbackground=NAVY, selectforeground=WHITE,
-                 lightcolor=WHITE, darkcolor=SHADOW, bordercolor=SHADOW, focuscolor="black")
+    st.configure(".", background=SILVER, foreground=TEXT, font=font,
+                 troughcolor=SILVER, selectbackground=NAVY, selectforeground=TITLE_FG,
+                 lightcolor=WHITE, darkcolor=SHADOW, bordercolor=SHADOW, focuscolor=TEXT)
+    root.option_add("*TCombobox*Listbox.background", FIELD)       # 下拉列表弹出来的那一块
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", NAVY)
+    root.option_add("*TCombobox*Listbox.selectForeground", TITLE_FG)
+    st.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT, background=SILVER, arrowcolor=TEXT)
+    st.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)],
+           selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)])
     st.configure("TButton", padding=(6, 2), relief="raised", borderwidth=2, background=SILVER)
     st.map("TButton", relief=[("pressed", "sunken")], background=[("active", SILVER)])
     st.configure("TLabelframe", relief="groove", borderwidth=2, background=SILVER)
     st.configure("TLabelframe.Label", background=SILVER, font=font)
-    st.configure("TCheckbutton", background=SILVER, indicatorbackground=WHITE)
-    st.configure("TRadiobutton", background=SILVER, indicatorbackground=WHITE)
+    for w in ("TCheckbutton", "TRadiobutton"):
+        st.configure(w, background=SILVER, foreground=TEXT, indicatorcolor=FIELD, shadecolor=SHADOW, lightcolor=WHITE)
+        st.map(w, indicatorcolor=[("pressed", SILVER), ("disabled", SILVER)])
     st.map("TCheckbutton", background=[("active", SILVER)])
     st.map("TRadiobutton", background=[("active", SILVER)])
     st.configure("Horizontal.TScale", background=SILVER, troughcolor=SILVER, sliderrelief="raised",
@@ -439,7 +490,7 @@ class ToggleSwitch(tk.Button):
     def _draw(self):
         self.config(text="全部\n开" if self.value else "全部\n关",
                     relief="sunken" if self.value else "raised",
-                    fg="black" if self.value else SHADOW)
+                    fg=TEXT if self.value else SHADOW)
 
     def set(self, value, animate=True):
         if value != self.value:
@@ -457,26 +508,31 @@ class Win98Chrome:
     """去掉系统标题栏，用自己画的 Win98 标题栏：拖动移动、双击最大化、_ □ × 三个按钮、失去焦点变灰"""
 
     def __init__(self, root, bar):
-        self.root, self.bar, self.normal_geom = root, bar, None
+        self.root, self.normal_geom = root, None
         root.overrideredirect(True)                                  # 去掉系统标题栏和边框
+        self.attach(bar)
+        # 焦点在窗口内部控件之间移动也会触发 FocusOut，所以稍等一下再看整个程序还有没有焦点
+        sync = lambda e: root.after(20, lambda: self.bar.winfo_exists() and self.bar.set(active=root.focus_get() is not None))
+        root.bind("<FocusIn>", sync, add="+")
+        root.bind("<FocusOut>", sync, add="+")
+        root.bind("<Map>", self._on_map, add="+")
+        root.after(50, self._show_in_taskbar)
+
+    def attach(self, bar):
+        """把三个按钮和拖动功能装到一条标题栏上（换主题重建界面时会再调用一次）"""
+        root, self.bar = self.root, bar
         glyph = ("Marlett", 11) if "Marlett" in tkfont_families(root) else None   # Win98 按钮上的符号就是这个字体
         specs = (("0", "_", self.minimize), ("r", "×", root.destroy))    # 窗口大小固定，所以没有最大化按钮
         self.buttons = []
         for marlett, text, cmd in specs:
             b = tk.Button(bar, text=marlett if glyph else text, font=glyph or ("TkDefaultFont", 11, "bold"),
                           width=2, height=1, padx=0, pady=0, bd=2, relief="raised", bg=SILVER,
-                          activebackground=SILVER, highlightthickness=0, command=cmd)
+                          fg=TEXT, activeforeground=TEXT, activebackground=SILVER, highlightthickness=0, command=cmd)
             self.buttons.append(b)
         self.glyph = glyph
         bar.bind("<Configure>", self._place, add="+")
         bar.bind("<ButtonPress-1>", self._start)
         bar.bind("<B1-Motion>", self._move)
-        # 焦点在窗口内部控件之间移动也会触发 FocusOut，所以稍等一下再看整个程序还有没有焦点
-        sync = lambda e: root.after(20, lambda: bar.set(active=root.focus_get() is not None))
-        root.bind("<FocusIn>", sync, add="+")
-        root.bind("<FocusOut>", sync, add="+")
-        root.bind("<Map>", self._on_map, add="+")
-        root.after(50, self._show_in_taskbar)
 
     def _place(self, e=None):
         w, h = self.bar.winfo_width(), int(self.bar["height"])
@@ -551,11 +607,44 @@ class App:
         self.root = root
         root.title("SIRUI 灯控制")
         root.minsize(780, 0)                     # 太窄的话红、橙、黄几个预设色块会挤在一起
+        self.ui_queue = queue.Queue()
+        self.bridge = Bridge(self.ui_queue)
+        self.synced = set()                      # 已经同步过初始状态的灯
+        self.theme, self.chrome, self.last_link = "Windows 标准", None, None
+        self.build()
+        root.after(100, self.poll)
+
+    def set_theme(self, name):
+        """换配色方案：记下每盏灯面板上的设置，整个界面按新颜色重建，再把设置填回去（不会给灯重发命令）"""
+        global SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG
+        SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG = THEMES[name]
+        self.theme = name
+        keep = [(p.tid, p.info, {k: getattr(p, k).get() for k in LightPanel.STATE}) for p in self.panels]
+        log_text, log_shown = self.log.get("1.0", "end-1c"), self.log.winfo_ismapped()
+        self.win.destroy()
+        self.build()
+        self.add_panels({tid: info for tid, info, _ in keep}, quiet=True)
+        for p in self.panels:
+            for k, v in next(st for tid, _, st in keep if tid == p.tid).items():
+                getattr(p, k).set(v)
+            p.update_swatch()
+        self.log.config(state="normal")
+        self.log.insert("end", log_text + ("\n" if log_text else ""))
+        self.log.see("end")
+        self.log.config(state="disabled")
+        if log_shown:
+            self.toggle_log()
+        if self.bridge.paused:
+            self.btn.config(text="连接")
+        if self.last_link:
+            self.show_link(self.last_link)
+        self.sync_switch()
+
+    def build(self):
+        root = self.root
         font = apply_win98_style(root)
         self.win = tk.Frame(root, bg=SILVER, relief="raised", bd=2)    # Win98 窗口的凸起外框
         self.win.pack(fill="both", expand=True)
-        self.ui_queue = queue.Queue()
-        self.bridge = Bridge(self.ui_queue)
 
         # 底部状态栏（Win98 风格：一排凹下去的小格子），先 pack 到最底下
         bar = ttk.Frame(self.win, padding=(2, 2, 2, 2))
@@ -570,6 +659,13 @@ class App:
         self.btn.pack(side="right", padx=(4, 0))
         self.log_btn = ttk.Button(bar, text="显示日志", command=self.toggle_log)   # 日志默认隐藏
         self.log_btn.pack(side="right", padx=(4, 0))
+        theme_menu = tk.Menu(root, tearoff=0, bg=SILVER, fg=TEXT, activebackground=NAVY, activeforeground=TITLE_FG)
+        for name in THEMES:
+            theme_menu.add_command(label=("● " if name == self.theme else "    ") + name,
+                                   command=lambda n=name: self.set_theme(n))
+        tb = ttk.Button(bar, text="主题", width=5)
+        tb.config(command=lambda: theme_menu.tk_popup(tb.winfo_rootx(), tb.winfo_rooty() - theme_menu.winfo_reqheight()))
+        tb.pack(side="right", padx=(4, 0))
         pcell = tk.Frame(bar, bg=SILVER, relief="sunken", bd=1)      # 第二个状态格：估算总功耗
         pcell.pack(side="right", fill="y", padx=(2, 0))
         self.total = ttk.Label(pcell, text="", width=12, anchor="center")
@@ -583,7 +679,10 @@ class App:
             self.small_icon = None
         self.banner = TitleBar(self.win, "SIRUI 灯控制", icon=self.small_icon, height=28)
         self.banner.pack(side="top", fill="x", padx=1, pady=(1, 0))
-        self.chrome = Win98Chrome(root, self.banner)                 # 用这条蓝色标题栏代替系统标题栏
+        if self.chrome is None:
+            self.chrome = Win98Chrome(root, self.banner)             # 用这条蓝色标题栏代替系统标题栏
+        else:
+            self.chrome.attach(self.banner)
 
         allf = ttk.LabelFrame(self.win, text="全部灯", padding=10)
         allf.pack(fill="x", padx=10, pady=(10, 0))
@@ -628,7 +727,6 @@ class App:
         self.all_hue.trace("w", lambda *a: sliders[4].redraw())
         self.all_sat.trace("w", lambda *a: self.hue_presets.redraw())
 
-        self.synced = set()                      # 已经同步过初始状态的灯
         self.panels = []
         self.grid = ttk.Frame(self.win, padding=10)
         self.grid.pack(fill="both", expand=True)
@@ -636,11 +734,9 @@ class App:
         self.empty = ttk.Label(self.grid, text="还没有发现灯 —— 打开灯、关掉手机上的 SIRUI app，稍等几秒", anchor="center")
         self.empty.grid(row=0, column=0, pady=30)
 
-        self.log = tk.Text(self.win, height=6, state="disabled", font=font, bg=WHITE, relief="sunken", bd=2,
+        self.log = tk.Text(self.win, height=6, state="disabled", font=font, bg=FIELD, fg=TEXT, relief="sunken", bd=2,
                            highlightthickness=0)
         # 日志默认不显示（不 pack），点状态栏上的"显示日志"才出来
-
-        root.after(100, self.poll)
 
     def _set_dot(self, ok):
         self.dot.delete("all")
@@ -656,7 +752,7 @@ class App:
             self.bridge.set_paused(True)          # 断开并停止自动连接，好让手机 app 能连上
             self.btn.config(text="连接")
 
-    def add_panels(self, lights):
+    def add_panels(self, lights, quiet=False):
         """扫描到新灯就加一个面板，并按型号、ID 重新排列"""
         for p in list(self.panels):
             if p.tid in lights and lights[p.tid] != p.info:       # 后来才读到灯名：型号变了，换一个对应的面板
@@ -674,13 +770,15 @@ class App:
                            fan=fam.get("fan", False))
             p.info = dict(info)
             self.panels.append(p)
-            self.write_log("发现 %s" % name)
+            if not quiet:
+                self.write_log("发现 %s" % name)
         self.panels.sort(key=lambda p: (p.name, p.tid))
         self.empty.grid_remove()
         for i, p in enumerate(self.panels):
             p.grid(row=i, column=0, sticky="ew", pady=4)
 
     def show_link(self, st):
+        self.last_link = st
         self.add_panels(st.get("lights", {}))
         on, batt = st["online"], st.get("battery", {})
         for p in self.panels:

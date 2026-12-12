@@ -26,6 +26,8 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
   - colour presets, hue and saturation
 - **Offline lights are easy to spot:** an online light's title bar is blue and an offline one's is grey, like active and inactive Win98 windows.
 - **Battery level** of each light, and **estimated power draw** per light and in total (rated power × brightness; the lights don't report real consumption).
+- **Effects** by number (1–12) with speed 1–5; the names aren't mapped yet, and they are untested on the T60X.
+- **Colour schemes** in the spirit of Win98's Appearance tab, including a dark one (the "主题" button).
 - Each light is set to **2500 K and 1 %** the first time the app reaches it. The lights can't report their current state, so this keeps the app and the lights in sync.
 
 ## Supported lights
@@ -76,7 +78,8 @@ The target ID is the last two bytes of a light's MAC address, which is also the 
 | `10` | Power | `01` on / `00` off, then 4 × `00` |
 | `11` | White | Kelvin (uint16, little-endian), brightness 0–100, green/magenta 0–100 (50 = neutral), `00` |
 | `12` | Colour (HSI) | hue (uint16, little-endian, 0–360), saturation 0–100, brightness 0–100, `00` |
-| `20` | Fan (C60X) | `01` on / `00` off, then 4 × `00` |
+| `20` | Fan (C60X) | `01` on / `00` off, then 4 × `00`. With the fan off the light caps brightness at 20 % |
+| `37` | Effect | effect number, unknown byte (`00`/`01`), brightness 0–100, speed 1–5, `00` |
 
 Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `FFE2`. The MTU must be larger than 23, so request at least 27.
 
@@ -110,6 +113,8 @@ Each light notifies its battery level on `FFE1` as the text `AT+SETADCV=NNN`. On
   - 彩色预设、色相和饱和度
 - **在线状态一眼看出**：在线的灯标题栏是蓝色，离线的是灰色，和 Win98 的活动窗口、非活动窗口一样。
 - **电量和估算功耗**：每盏灯的电量；估算功耗有单盏和总计（额定功率 × 亮度；灯不会回报真实功耗）。
+- **特效**：按编号选（1–12），速率 1–5。编号和名字还没对上，T60X 上未测试。
+- **配色方案**：仿 Win98"外观"里的几套方案，含一套深色（状态栏的"主题"按钮）。
 - 本次运行中第一次连上某盏灯时，会把它设成 **2500 K、亮度 1%**。灯无法回报自己的状态，这样能保证界面和灯一致。
 
 ### 支持的灯
@@ -159,7 +164,8 @@ FF | 目标ID（2 字节）| 00 × 10 | FF | 命令 | 05 | 5 字节参数 | Flet
 | `10` | 开关 | `01` 开 / `00` 关，后面 4 个 `00` |
 | `11` | 白光 | 色温（uint16 小端）、亮度 0–100、品绿 0–100（50 为中性）、`00` |
 | `12` | 彩色（HSI）| 色相（uint16 小端，0–360）、饱和度 0–100、亮度 0–100、`00` |
-| `20` | 风扇（C60X）| `01` 开 / `00` 关，后面 4 个 `00` |
+| `20` | 风扇（C60X）| `01` 开 / `00` 关，后面 4 个 `00`。风扇关闭时灯会把亮度限制在 20% |
+| `37` | 特效 | 特效编号、含义未知的字节（`00`/`01`）、亮度 0–100、速率 1–5、`00` |
 
 发命令前，程序先往 `FFF2` 写 `E1`，往 `FFE2` 写 `FE 1D 00 1D 3A`。MTU 必须大于 23，至少要协商到 27。
 
