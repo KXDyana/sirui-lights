@@ -28,7 +28,7 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
   - colour presets, hue and saturation
 - **Offline lights are easy to spot:** an online light's title bar is blue and an offline one's is grey, like active and inactive Win98 windows.
 - **Battery level** of each light, and **estimated power draw** per light and in total (rated power × brightness; the lights don't report real consumption).
-- **Effects** with speed 1–5. The names follow the order in SIRUI's app and haven't been checked one by one; the T60X's pixel effects aren't supported yet.
+- **Effects**: all 12 on the C60X, and the T60X's 13 system effects and 10 pixel effects, with speed control.
 - **Themes:** six Win98-style colour schemes plus modern light and dark themes.
 - **English and Chinese UI**, picked from the system language and switchable from the title bar.
 - Each light is set to **2500 K and 1 %** the first time the app reaches it. The lights can't report their current state, so this keeps the app and the lights in sync.
@@ -81,7 +81,10 @@ The target ID is the last two bytes of a light's MAC address, which is also the 
 | `11` | White | Kelvin (uint16, little-endian), brightness 0–100, green/magenta 0–100 (50 = neutral), `00` |
 | `12` | Colour (HSI) | hue (uint16, little-endian, 0–360), saturation 0–100, brightness 0–100, `00` |
 | `20` | Fan (C60X) | `01` on / `00` off, then 4 × `00`. With the fan off the light caps brightness at 20 % |
-| `37` | Effect | effect number, unknown byte (`00`/`01`), brightness 0–100, speed 1–5, `00` |
+| `14` | T60X system effect | effect 0–12, speed as a letter (`41`=A, `42`=B, …), brightness 0–100, `00`, `00` |
+| `19` | T60X pixel effect | effect 0–9, speed letter A–C, then `00 01 02` (meaning unknown) |
+| `37` | C60X effect | either: effect number, state, brightness, speed, `00` (effects 1, 2, 4, 9); or: effect number, Kelvin (uint16 LE), brightness, speed (effects 3, 7, 8, 11) |
+| `38` `39` `3A` `3B` | C60X effects TV, Bulb, SOS, Cycle | Kelvin (uint16 LE), brightness, speed, `00` |
 
 Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `FFE2`. The MTU must be larger than 23, so request at least 27.
 
@@ -115,7 +118,7 @@ Each light notifies its battery level on `FFE1` as the text `AT+SETADCV=NNN`. On
   - 彩色预设、色相和饱和度
 - **在线状态一眼看出**：在线的灯标题栏是蓝色，离线的是灰色，和 Win98 的活动窗口、非活动窗口一样。
 - **电量和估算功耗**：每盏灯的电量；估算功耗有单盏和总计（额定功率 × 亮度；灯不会回报真实功耗）。
-- **特效**：可调速率 1–5。名字按思锐 app 里的顺序对应，还没有逐个核对；暂不支持 T60X 的像素特效。
+- **特效**：C60X 的 12 种，T60X 的 13 种系统特效和 10 种像素特效，可调速率。
 - **主题**：六套 Win98 风格配色，外加现代浅色、现代深色。
 - **中英文界面**：按系统语言自动选择，标题栏右上角可以切换。
 - 本次运行中第一次连上某盏灯时，会把它设成 **2500 K、亮度 1%**。灯无法回报自己的状态，这样能保证界面和灯一致。
@@ -168,7 +171,10 @@ FF | 目标ID（2 字节）| 00 × 10 | FF | 命令 | 05 | 5 字节参数 | Flet
 | `11` | 白光 | 色温（uint16 小端）、亮度 0–100、品绿 0–100（50 为中性）、`00` |
 | `12` | 彩色（HSI）| 色相（uint16 小端，0–360）、饱和度 0–100、亮度 0–100、`00` |
 | `20` | 风扇（C60X）| `01` 开 / `00` 关，后面 4 个 `00`。风扇关闭时灯会把亮度限制在 20% |
-| `37` | 特效 | 特效编号、含义未知的字节（`00`/`01`）、亮度 0–100、速率 1–5、`00` |
+| `14` | T60X 系统特效 | 特效编号 0–12、速率（字母，`41`=A、`42`=B…）、亮度 0–100、`00`、`00` |
+| `19` | T60X 像素特效 | 特效编号 0–9、速率字母 A–C，后面是 `00 01 02`（含义未知）|
+| `37` | C60X 特效 | 两种格式：编号、状态、亮度、速率、`00`（1、2、4、9 号）；或：编号、色温（uint16 小端）、亮度、速率（3、7、8、11 号）|
+| `38` `39` `3A` `3B` | C60X 的电视、电灯泡、SOS、循环 | 色温（uint16 小端）、亮度、速率、`00` |
 
 发命令前，程序先往 `FFF2` 写 `E1`，往 `FFE2` 写 `FE 1D 00 1D 3A`。MTU 必须大于 23，至少要协商到 27。
 

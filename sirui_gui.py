@@ -52,9 +52,19 @@ def cmd_fan(tid, on):
     return frame(tid, 0x20, [1 if on else 0, 0, 0, 0, 0])      # 风扇开关（抓手机 app 的包得到，C60X）
 
 
-def cmd_fx(tid, n, bri, speed):
-    """特效：编号、亮度、速率 1~5（抓 C60X 的包得到）。第二个字节含义还不清楚：抓到的 9 号是 0，1、2 号是 1，先照抄"""
-    return frame(tid, 0x37, [n, 0 if n == 9 else 1, bri, speed, 0])
+def cmd_fx(tid, family, n, bri, speed, kelvin):
+    """特效命令（全部照手机 app 的抓包）。n 是下拉列表里的第几个（从 1 开始），speed 是 1~5"""
+    kind, arg = FX[family][n - 1][2:]
+    k = [kelvin & 0xFF, kelvin >> 8]
+    if kind == "sys":        # T 系列系统特效：编号、速率（字母 A B C...）、亮度
+        return frame(tid, 0x14, [arg, ord("A") + speed - 1, bri, 0, 0])
+    if kind == "pixel":      # T 系列像素特效：编号、速率（只有 A B C 三档），后三个字节含义不明，照抄
+        return frame(tid, 0x19, [arg, ord("A") + min(speed, 3) - 1, 0, 1, 2])
+    if kind == "state":      # C 系列：编号、状态、亮度、速率
+        return frame(tid, 0x37, [arg[0], arg[1], bri, speed, 0])
+    if kind == "cct":        # C 系列：编号、色温、亮度、速率
+        return frame(tid, 0x37, [arg] + k + [bri, speed])
+    return frame(tid, arg, k + [bri, speed, 0])      # "own"：C 系列里自己占一个命令号的特效：色温、亮度、速率
 
 
 FAN_OFF_MAX = 20     # 关掉风扇时灯自己会把亮度限制在 20%
@@ -92,14 +102,20 @@ LOG_EN = [(r"正在连接 (\S+) …", r"Connecting to \1 …"), (r"已连接 (\S
           (r"恢复自动连接", "Auto-connect resumed"), (r"订阅 (\S+) 的电量回报失败（不影响控制）：", r"Could not subscribe to \1 battery reports (control still works): "),
           (r"发现 ", "Found ")]
 
-# 特效名。编号就是命令里的编号；名字按手机 app / 官网上的顺序对上去的，还没有逐个核对
-FX_NAMES = {
-    "T": [("颜色循环", "Colour cycle"), ("闪光灯", "Flash"), ("迪斯科", "Disco"), ("闪电", "Lightning"),
-          ("故障灯", "Faulty bulb"), ("电视荧幕", "TV"), ("蜡烛", "Candle"), ("火焰", "Fire"), ("烟花", "Fireworks"),
-          ("警车", "Police car"), ("消防车", "Fire engine"), ("救护车", "Ambulance"), ("特效 13", "Effect 13")],
-    "C": [("脉冲", "Pulsing"), ("激光", "Laser"), ("闪电", "Lightning"), ("闪光灯", "Flash"), ("电视", "TV"),
-          ("电灯泡", "Bulb"), ("烛光", "Candle"), ("火焰", "Fire"), ("烟花", "Firework"), ("SOS", "SOS"),
-          ("爆炸", "Explosion"), ("循环", "Cycle")],
+# 特效表（顺序 = 手机 app 里的顺序）：(中文名, 英文名, 命令类型, 参数)，命令格式见 cmd_fx
+FX = {
+    "T": [(zh, en, "sys", n) for n, (zh, en) in enumerate([
+              ("颜色循环", "Colour cycle"), ("闪光灯", "Flash"), ("迪斯科", "Disco"), ("闪电", "Lightning"),
+              ("故障灯", "Faulty bulb"), ("电视荧幕", "TV"), ("蜡烛", "Candle"), ("火焰", "Fire"), ("烟花", "Fireworks"),
+              ("警车", "Police car"), ("消防车", "Fire engine"), ("救护车", "Ambulance"), ("SOS", "SOS")])] +
+         [("像素·" + zh, "Pixel: " + en, "pixel", n) for n, (zh, en) in enumerate([
+              ("色彩循环", "Colour cycle"), ("颜色跳变", "Colour jump"), ("单像素移动", "One pixel moving"),
+              ("双像素移动", "Two pixels moving"), ("来回追逐", "Chase back and forth"), ("颜色追逐", "Colour chase"),
+              ("多颜色", "Multicolour"), ("彩虹", "Rainbow"), ("光剑", "Lightsaber"), ("光剑 II", "Lightsaber II")])],
+    "C": [("脉冲", "Pulsing", "state", (1, 1)), ("激光", "Laser", "state", (2, 1)), ("闪电", "Lightning", "cct", 3),
+          ("闪光灯", "Flash", "state", (4, 1)), ("电视", "TV", "own", 0x38), ("电灯泡", "Bulb", "own", 0x39),
+          ("烛光", "Candle", "cct", 7), ("火焰", "Fire", "cct", 8), ("烟花", "Firework", "state", (9, 0)),
+          ("SOS", "SOS", "own", 0x3A), ("爆炸", "Explosion", "cct", 11), ("循环", "Cycle", "own", 0x3B)],
 }
 
 # 额定最大功率（瓦），来自 SIRUI 官网规格。灯不会回报实际功耗，界面上显示的是"额定功率 × 亮度"的估算值
@@ -234,8 +250,9 @@ class LightPanel(tk.Frame):
                             ).pack(side="left", padx=(16 if i == 0 else 4, 0))
         # 特效：下拉选名字（"编号 名字"），亮度用下面的亮度滑块
         self.fx, self.fx_speed = tk.IntVar(value=1), tk.IntVar(value=5)
-        names = ["%d %s" % (n, L(*pair)) for n, pair in enumerate(FX_NAMES.get(family, FX_NAMES["T"]), start=1)]
-        fx_box = ttk.Combobox(top, values=names, width=14, state="readonly")
+        self.family = family
+        names = [L(zh, en) for zh, en, kind, arg in FX[family]]
+        fx_box = ttk.Combobox(top, values=names, width=L(14, 22), height=len(names), state="readonly")
         fx_box.pack(side="left", padx=(6, 0))
         fx_box.current(0)
         self.fx.trace("w", lambda *a: fx_box.current(max(0, min(len(names), self.fx.get()) - 1)))   # 换主题恢复设置时同步
@@ -261,11 +278,14 @@ class LightPanel(tk.Frame):
             v.trace("w", lambda *a: self.update_power())           # 开关或亮度一变就重算估算功耗
 
     def show_rows(self):
-        """只显示当前模式用得上的滑块：白光 → 色温/品绿，彩色 → 色相/饱和度，特效 → 只有亮度"""
+        """只显示当前模式用得上的滑块：白光 → 色温/品绿，彩色 → 色相/饱和度，特效 → 亮度（C 系列加色温）"""
         for rows in self.rows.values():
             for row in rows:
                 row.pack_forget()
-        for row in self.rows.get(self.mode.get(), []):
+        mode = self.mode.get()
+        if mode == "fx" and not self.rgb:
+            mode = "cct"                         # C 系列的特效可以调色温，所以色温滑块留着
+        for row in self.rows.get(mode, []):
             row.pack(fill="x", pady=2)
 
     def watts(self):
@@ -351,7 +371,7 @@ class LightPanel(tk.Frame):
         if self.has_fan and not self.fan.get() and self.bri.get() > FAN_OFF_MAX:
             self.bri.set(FAN_OFF_MAX)            # 风扇关着：亮度最多 20%
         if self.mode.get() == "fx":
-            data = cmd_fx(self.tid, self.fx.get(), self.bri.get(), self.fx_speed.get())
+            data = cmd_fx(self.tid, self.family, self.fx.get(), self.bri.get(), self.fx_speed.get(), self.cct.get())
         elif self.mode.get() == "hsi":
             data = cmd_hsi(self.tid, self.hue.get(), self.sat.get(), self.bri.get())
         else:
@@ -779,16 +799,23 @@ class App:
         self.banner.pack(side="top", fill="x", padx=1, pady=(1, 0))
         # 标题栏右上角：日志 / 主题 / 语言
         look = dict(title_button_look(), font=font, padx=6, pady=0)
-        self.log_btn = tk.Button(self.banner, text=L("日志", "Log"), command=self.toggle_log, **look)   # 日志默认隐藏
-        theme_menu = tk.Menu(root, tearoff=0, bg=SILVER, fg=TEXT, activebackground=NAVY, activeforeground=TITLE_FG)
+        menu_kw = dict(tearoff=0, bg=SILVER, fg=TEXT, activebackground=NAVY, activeforeground=TITLE_FG)
+        menu = tk.Menu(root, **menu_kw)
+        menu.add_command(label=L("隐藏日志", "Hide log") if self.log_shown else L("显示日志", "Show log"),
+                         command=self.toggle_log)
+        theme_menu = tk.Menu(menu, **menu_kw)
         for name, spec in THEMES.items():
             theme_menu.add_command(label=("● " if name == self.theme else "    ") + L(name, spec[0]),
                                    command=lambda n=name: self.set_theme(n))
-        tb = tk.Button(self.banner, text=L("主题", "Theme"), **look)
-        tb.config(command=lambda: theme_menu.tk_popup(tb.winfo_rootx(), tb.winfo_rooty() + tb.winfo_height()))
-        lb = tk.Button(self.banner, text=L("English", "中文"), **look,
-                       command=lambda: self.set_lang("en" if LANG == "zh" else "zh"))
-        extras = (self.log_btn, tb, lb)
+        menu.add_cascade(label=L("主题", "Theme"), menu=theme_menu)
+        lang_menu = tk.Menu(menu, **menu_kw)
+        for code, label in (("zh", "中文"), ("en", "English")):
+            lang_menu.add_command(label=("● " if code == LANG else "    ") + label, command=lambda c=code: self.set_lang(c))
+        menu.add_cascade(label=L("语言", "Language"), menu=lang_menu)
+        self.menu = menu
+        mb = tk.Button(self.banner, text=L("菜单", "Menu"), **look)
+        mb.config(command=lambda: menu.tk_popup(mb.winfo_rootx(), mb.winfo_rooty() + mb.winfo_height()))
+        extras = (mb,)
         if self.chrome is None:
             self.chrome = Win98Chrome(root, self.banner)             # 用这条蓝色标题栏代替系统标题栏
         self.chrome.attach(self.banner, extras)
@@ -877,7 +904,7 @@ class App:
             fam = FAMILIES.get(info["family"], FAMILIES["T"])
             name = "%s (%s)" % (info["model"], tid.upper())
             p = LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"], rated=RATED_W.get(info["model"]),
-                           fan=fam.get("fan", False), family=info["family"] if info["family"] in FX_NAMES else "T")
+                           fan=fam.get("fan", False), family=info["family"] if info["family"] in FX else "T")
             p.info = dict(info)
             self.panels.append(p)
             if not quiet:
@@ -945,6 +972,7 @@ class App:
 
     def toggle_log(self):
         self.log_shown = not self.log_shown
+        self.menu.entryconfigure(0, label=L("隐藏日志", "Hide log") if self.log_shown else L("显示日志", "Show log"))
         if not self.log_shown:
             self.log.pack_forget()
         else:
