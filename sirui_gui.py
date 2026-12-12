@@ -90,6 +90,23 @@ def kelvin_rgb(k):
     return tuple(max(0, min(255, v)) / 255.0 for v in (r, g, b))
 
 
+def throttled(widget, fn, ms=30):
+    """拖动改变窗口大小时会连续收到很多 <Configure>：合并成最多每 30 毫秒重画一次，而且宽度没变就不画"""
+    state = {"job": None, "w": None}
+
+    def run():
+        state["job"] = None
+        fn()
+
+    def on_configure(e):
+        if e.width == state["w"]:
+            return
+        state["w"] = e.width
+        if state["job"] is None:
+            state["job"] = widget.after(ms, run)
+    return on_configure
+
+
 class TitleBar(tk.Canvas):
     """Win98 标题栏：活动 = 纯藏青色，非活动 = 灰色"""
     ACTIVE = ("#000080", "#ffffff")
@@ -98,7 +115,7 @@ class TitleBar(tk.Canvas):
     def __init__(self, master, text, icon=None, height=20):
         tk.Canvas.__init__(self, master, width=100, height=height, highlightthickness=0, bd=0, bg="#000080")
         self.text, self.icon, self.active, self.right = text, icon, True, ""
-        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Configure>", throttled(self, self._draw))
 
     def set(self, text=None, active=None, right=None):
         if text is not None:
@@ -139,6 +156,7 @@ class LightPanel(tk.Frame):
         tk.Frame.__init__(self, master, bg=SILVER, relief="groove", bd=2)   # 和"全部灯"一样的凹缝外框
         self.app, self.tid, self.rgb, self.name, self.cct_range = app, tid, rgb, name, cct_range
         self.rated, self.online = rated, False                     # rated = 额定瓦数（不认识的型号是 None）
+        self.battery = None                                        # 电量百分比（灯回报的；没连上就是 None）
         self.title = TitleBar(self, name + "  -  离线")
         self.title.set(active=False)
         self.title.pack(fill="x", padx=1, pady=1)
@@ -180,7 +198,12 @@ class LightPanel(tk.Frame):
 
     def update_power(self):
         w = self.watts()
-        self.title.set(right="" if w is None else "≈ %s W" % fmt_w(w))
+        parts = []
+        if self.online and self.battery is not None:
+            parts.append("电量 %d%%" % self.battery)
+        if w is not None:
+            parts.append("≈ %s W" % fmt_w(w))
+        self.title.set(right="   ".join(parts))
         self.app.update_total()
 
     def _slider(self, label, var, lo, hi, step=1):
@@ -212,8 +235,8 @@ class LightPanel(tk.Frame):
         var.trace("w", lambda *a: val.config(text=str(int(float(var.get())))))   # 预设按钮改值时也刷新数字
         val.config(text=str(var.get()))
 
-    def set_online(self, online):
-        self.online = online
+    def set_online(self, online, battery=None):
+        self.online, self.battery = online, battery
         self.title.set(text=self.name if online else self.name + "  -  离线", active=online)
         self.update_power()
 
@@ -277,7 +300,7 @@ class ColorSlider(tk.Canvas):
         self.var, self.lo, self.hi, self.step, self.colours, self.command = var, lo, hi, step, colours, command
         if inset is not None:
             self.INSET = inset
-        self.bind("<Configure>", lambda e: self.redraw())
+        self.bind("<Configure>", throttled(self, self.redraw))
         self.bind("<Button-1>", self._drag)
         self.bind("<B1-Motion>", self._drag)
         var.trace("w", lambda *a: self._draw_thumb())
@@ -333,7 +356,7 @@ class HuePresets(ColorSlider):
         tk.Canvas.__init__(self, master, width=120, height=24, highlightthickness=0, bd=0, bg=SILVER)
         self.lo, self.hi, self.presets, self.sat, self.command = lo, hi, presets, sat, command
         self.half = (hi - lo) / len(presets) / 2                    # 每个按钮管的色相范围的一半
-        self.bind("<Configure>", lambda e: self.redraw())
+        self.bind("<Configure>", throttled(self, self.redraw))
         self.bind("<Button-1>", self._click)
 
     def _cells(self):
@@ -626,6 +649,11 @@ class App:
 
     def add_panels(self, lights):
         """扫描到新灯就加一个面板，并按型号、ID 重新排列"""
+        for p in list(self.panels):
+            if p.tid in lights and lights[p.tid] != p.info:       # 后来才读到灯名：型号变了，换一个对应的面板
+                self.panels.remove(p)
+                self.synced.discard(p.tid)
+                p.destroy()
         new = [t for t in lights if t not in {p.tid for p in self.panels}]
         if not new:
             return
@@ -633,8 +661,9 @@ class App:
             info = lights[tid]
             fam = FAMILIES.get(info["family"], FAMILIES["T"])
             name = "%s (%s)" % (info["model"], tid.upper())
-            self.panels.append(LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"],
-                                          rated=RATED_W.get(info["model"])))
+            p = LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"], rated=RATED_W.get(info["model"]))
+            p.info = dict(info)
+            self.panels.append(p)
             self.write_log("发现 %s" % name)
         self.panels.sort(key=lambda p: (p.name, p.tid))
         self.empty.grid_remove()
@@ -643,10 +672,9 @@ class App:
 
     def show_link(self, st):
         self.add_panels(st.get("lights", {}))
-        names = {p.tid: p.name for p in self.panels}
-        on = st["online"]
+        on, batt = st["online"], st.get("battery", {})
         for p in self.panels:
-            p.set_online(bool(on.get(p.tid)))
+            p.set_online(bool(on.get(p.tid)), batt.get(p.tid))
             if on.get(p.tid) and p.tid not in self.synced:
                 # 本次运行里第一次连上这盏灯：把界面当前的状态发过去（刚加的面板就是最暖色温 + 1%），
                 # 之后切换中转灯不会再重发，免得把你调过的设置覆盖掉
@@ -659,7 +687,7 @@ class App:
             text, ok = "正在寻找附近的 SIRUI 灯 …", False
         else:
             n = sum(1 for p in self.panels if on.get(p.tid))
-            text, ok = "经 %s 连接，可控制 %d / %d 盏" % (names.get(st["hub"], st["hub"]), n, len(self.panels)), True
+            text, ok = "已连接，可控制 %d / %d 盏" % (n, len(self.panels)), True
         self.status.config(text=text)
         self._set_dot(ok)
 

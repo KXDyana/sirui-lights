@@ -17,7 +17,7 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
 ## Features
 
 - **Finds your lights automatically.** Each light that is found gets its own panel; nothing is hard-coded.
-- **One Bluetooth connection controls the whole group.** SIRUI lights relay commands to each other. The app connects to a C60X when one is around, because it can reach every light, and falls back to a T60X when it isn't (which reaches the other T60Xs). It switches back automatically when the C60X returns.
+- **Connects to every light it finds**, so each one responds directly and reports its own battery level. If a light can't be reached directly, commands are relayed through a connected light instead (a C60X relays to every light, a T60X only to other T-series lights).
 - **Per light:** on/off, brightness, colour temperature, green/magenta (T series), and hue/saturation (T series).
 - **All lights at once:**
   - a master switch
@@ -25,7 +25,7 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
   - brightness presets (1 / 4 / 10 / 30 / 70 / 100 %)
   - colour presets, hue and saturation
 - **Offline lights are easy to spot:** an online light's title bar is blue and an offline one's is grey, like active and inactive Win98 windows.
-- **Estimated power draw** per light and in total (rated power × brightness; the lights don't report real consumption).
+- **Battery level** of each light, and **estimated power draw** per light and in total (rated power × brightness; the lights don't report real consumption).
 - Each light is set to **2500 K and 1 %** the first time the app reaches it. The lights can't report their current state, so this keeps the app and the lights in sync.
 
 ## Supported lights
@@ -40,7 +40,7 @@ Other SIRUI lights that advertise a name like `T60X-1A2B` / `C60X-3C4D` will pro
 ## Requirements and limitations
 
 - Windows 10/11 with Bluetooth LE.
-- **The lights accept only one connection at a time.** Close the SIRUI phone app before using this app, or use the **断开 (Disconnect)** button here so the phone can connect.
+- **Each light accepts only one connection at a time.** Close the SIRUI phone app before using this app, or use the **断开 (Disconnect)** button here so the phone can connect.
 - The lights don't report their state back, so changes made from the phone app aren't reflected in this app.
 - At very low brightness, pale colours can look purplish. This is a property of the LEDs, not the app.
 - The UI is in Chinese.
@@ -98,7 +98,7 @@ Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `
 ### 功能
 
 - **自动发现附近的灯**：每发现一盏就加一个控制面板，不写死灯的数量和型号。
-- **一条蓝牙连接控制整组灯**：思锐的灯会互相转发命令。附近有 C60X 时优先连它，因为它能转发给所有灯；C60X 不在时改连 T60X，可以控制其他 T60X。C60X 回来后会自动切回去。
+- **扫到哪盏连哪盏**：每盏灯都直接连接，响应快，还能显示各自的电量。某盏灯直连不上时，会改由已连上的灯转发命令（C60X 能转发给所有灯，T60X 只能转发给其他 T 系列）。
 - **单盏灯**：开关、亮度、色温、品绿（T 系列）、色相/饱和度（T 系列）。
 - **全部灯**：
   - 总开关
@@ -106,7 +106,7 @@ Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `
   - 亮度预设（1 / 4 / 10 / 30 / 70 / 100 %）
   - 彩色预设、色相和饱和度
 - **在线状态一眼看出**：在线的灯标题栏是蓝色，离线的是灰色，和 Win98 的活动窗口、非活动窗口一样。
-- **估算功耗**：每盏灯和总计（额定功率 × 亮度；灯不会回报真实功耗）。
+- **电量和估算功耗**：每盏灯的电量；估算功耗有单盏和总计（额定功率 × 亮度；灯不会回报真实功耗）。
 - 本次运行中第一次连上某盏灯时，会把它设成 **2500 K、亮度 1%**。灯无法回报自己的状态，这样能保证界面和灯一致。
 
 ### 支持的灯

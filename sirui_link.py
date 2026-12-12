@@ -1,8 +1,9 @@
 """SIRUI 灯蓝牙连接管理（Windows 控制面板和 Mac 桥接共用）
 
-- 不固定连哪一盏：持续扫描附近的 SIRUI 灯，自动挑一盏当"中转"
-- 中转规则（实测）：连 C60X → 能控制全部；连 T60X → 只能控制 T60X
-  所以优先连 C60X；它不在线就连信号最好的 T60X；C60X 回来了再切回去
+- 持续扫描附近的 SIRUI 灯，扫到哪盏就直接连哪盏（电脑可以同时连好几盏）
+  直连的好处：每盏灯都能回报自己的电量，命令也不用靠别的灯转发
+- 某盏灯直连不上时，退回到"中转"：经已连上的灯转发命令
+  中转规则（实测）：经 C60X → 能转发给全部；经 T60X → 只能转发给 T 系列
 - 发给当前够不着的灯的命令先留着（只留最新的），等够得着了再发
 """
 import asyncio
@@ -14,6 +15,7 @@ from bleak import BleakClient, BleakScanner
 FFF2 = "0000fff2-0000-1000-8000-00805f9b34fb"   # 控制命令
 FFE2 = "0000ffe2-0000-1000-8000-00805f9b34fb"   # 握手
 FFE1 = "0000ffe1-0000-1000-8000-00805f9b34fb"   # 灯主动回报的消息（如 AT+SETADCV=095，疑似电量）
+GAP_NAME = "00002a00-0000-1000-8000-00805f9b34fb"   # 标准的"设备名"特征
 MFR_ID = 0x4C57                                  # 广播里的厂商 ID（ASCII "WL"）
 
 # 可选：MAC → (目标ID, 系列, 型号)。正常情况下靠灯名（如 T60X-1A2B）就能认出灯，不需要填。
@@ -26,12 +28,12 @@ SEEN_TIMEOUT = 45                                         # 超过这么多秒�
 SCAN_EVERY = 12                                           # 已连上时，每隔几秒扫描一次
 SCAN_EVERY_IDLE = 1.5                                     # 还没连上时，扫得勤一点
 SCAN_FOR = 4                                              # 每次最多扫几秒
-EARLY_C = 0.8                                             # 没连上时：看到 C 系列，扫这么久就够了，马上去连
-EARLY_ANY = 1.8                                           # 没连上时：只看到 T 系列，多等一会儿看 C 来不来
+EARLY = 0.8                                               # 扫到还没连的灯时，扫这么久就够了，马上去连
+UNNAMED_GRACE = 2.5                                       # 广播里暂时没带灯名的，先等这么久（名字常常晚一拍才到）
 
 
 def classify(dev, adv):
-    """认出这是不是 SIRUI 灯，返回 (目标ID, 系列, 型号) 或 None"""
+    """认出这是不是 SIRUI 灯，返回 (目标ID, 系列, 型号) 或 None。型号是 "SIRUI" 表示没读到灯名"""
     name = ((getattr(adv, "local_name", None) or dev.name or "")).upper()
     m = NAME_RE.match(name)
     if m:
@@ -59,16 +61,14 @@ class Link:
     def __init__(self, on_status=None, on_log=None):
         self.on_status = on_status or (lambda s: None)
         self.on_log = on_log or (lambda m: None)
-        self.seen = {}               # tid -> {"dev", "family", "t", "rssi"}
-        self.client = None
-        self.hub = None              # (tid, family)
+        self.seen = {}               # tid -> {"dev", "family", "model", "named", "first", "t", "rssi"}
+        self.clients = {}            # tid -> 已连上的 BleakClient
+        self.battery = {}            # tid -> 电量百分比（灯自己回报的）
         self.pending = {}            # key -> (tid, bytes)
-        self.wake = asyncio.Event()
+        self.wake = asyncio.Event()  # 叫醒发送循环
         self.kick = None             # 叫醒扫描循环（断线、取消暂停时用），在 run() 里创建
         self._last_status = None
-        self._busy = False
-        self._rescan_soon = False
-        self._adcv = None
+        self._told_none = False
         self.paused = False          # True = 用户点了"断开"
 
     # ---------------------------------------------------------------- 对外
@@ -78,43 +78,64 @@ class Link:
         self.pending[key] = (tid, data)
         self.wake.set()
 
+    @property
+    def hub(self):
+        """当中转用的那盏：已连上的灯里，C 系列优先，其次信号强的。返回 (目标ID, 系列) 或 None"""
+        live = [t for t, c in self.clients.items() if c.is_connected and t in self.seen]
+        if not live:
+            return None
+        live.sort(key=lambda t: (self.seen[t]["family"] != "C", -self.seen[t]["rssi"], t))
+        return live[0], self.seen[live[0]]["family"]
+
+    @property
+    def connected(self):
+        return self.hub is not None
+
+    def _route(self, tid):
+        """发给 tid 的命令该写到哪个连接上：直连的优先，否则经中转灯；够不着返回 None"""
+        c = self.clients.get(tid)
+        if c and c.is_connected:
+            return c
+        hub, s = self.hub, self.seen.get(tid)
+        if hub and s and time.monotonic() - s["t"] < SEEN_TIMEOUT and covers(hub[1], hub[0], tid, s["family"]):
+            return self.clients[hub[0]]
+        return None
+
     def online(self, tid):
-        if not self.connected:
-            return False
-        htid, hfam = self.hub
-        if tid == htid:
-            return True
-        s = self.seen.get(tid)
-        recently = s is not None and time.monotonic() - s["t"] < SEEN_TIMEOUT
-        return recently and covers(hfam, htid, tid, s["family"])
+        return self._route(tid) is not None
 
     async def set_paused(self, paused):
-        """暂停：断开并且不再自动连接（让手机 app 或别的程序用）"""
+        """暂停：全部断开并且不再自动连接（让手机 app 或别的程序用）"""
         self.paused = paused
-        if paused and self.client:
-            c, self.client, self.hub = self.client, None, None
-            try:
-                await c.disconnect()
-            except Exception:
-                pass
+        if paused:
+            old, self.clients, self.battery = self.clients, {}, {}
+            for c in old.values():
+                try:
+                    await c.disconnect()
+                except Exception:
+                    pass
         self._status()
         self.wake.set()
         if not paused and self.kick:
             self.kick.set()                                   # 取消暂停：立刻扫描重连
-
-    @property
-    def connected(self):
-        return bool(self.client and self.client.is_connected and self.hub)
 
     async def run(self):
         self.kick = asyncio.Event()
         await asyncio.gather(self._scan_loop(), self._sender())
 
     # ---------------------------------------------------------------- 内部
+    def _known(self, s, now):
+        """这盏灯的型号确定了吗：读到了灯名，或者等了一会儿名字还是没来（那就按默认的 T 系列处理）"""
+        return s["named"] or now - s["first"] > UNNAMED_GRACE
+
     def _status(self):
-        tids = sorted(self.seen)                              # 只报告真正扫描到过的灯
-        st = {"hub": self.hub[0] if self.connected else None, "paused": self.paused,
+        now = time.monotonic()
+        tids = sorted(t for t, s in self.seen.items() if self._known(s, now))
+        hub = self.hub
+        st = {"hub": hub[0] if hub else None, "paused": self.paused,
               "online": {t: self.online(t) for t in tids},
+              "direct": {t: t in self.clients for t in tids},
+              "battery": {t: self.battery[t] for t in tids if t in self.battery},
               "lights": {t: {"family": self.seen[t]["family"], "model": self.seen[t]["model"]} for t in tids}}
         if st != self._last_status:
             self._last_status = st
@@ -122,37 +143,50 @@ class Link:
 
     def _on_adv(self, dev, adv):
         info = classify(dev, adv)
-        if info:
-            tid, fam, model = info
-            self.seen[tid] = {"dev": dev, "family": fam, "model": model, "t": time.monotonic(),
-                              "rssi": getattr(adv, "rssi", None) or -100}
+        if not info:
+            return
+        tid, fam, model = info
+        now, old = time.monotonic(), self.seen.get(tid)
+        named = model != "SIRUI"
+        if old and old["named"] and not named:
+            fam, model, named = old["family"], old["model"], True     # 这次广播没带名字：沿用之前读到的
+        self.seen[tid] = {"dev": dev, "family": fam, "model": model, "named": named,
+                          "first": old["first"] if old else now, "t": now,
+                          "rssi": getattr(adv, "rssi", None) or -100}
+        if old is None or (old["model"], old["named"]) != (model, named) or now - old["t"] >= SEEN_TIMEOUT:
+            self._status()                                    # 新出现 / 刚读到名字 / 离线后又回来：马上通知界面
+            self.wake.set()
 
-    def _best(self):
+    def _targets(self, since=0.0):
+        """扫描到了、型号确定了、但还没连上的灯；C 系列排前面，其次信号强的"""
         now = time.monotonic()
-        alive = [(tid, s) for tid, s in self.seen.items() if now - s["t"] < SEEN_TIMEOUT]
-        if not alive:
-            return None
-        alive.sort(key=lambda x: (x[1]["family"] != "C", -x[1]["rssi"]))   # C 优先，其次信号强
-        return alive[0]
+        ts = [(t, s) for t, s in self.seen.items()
+              if t not in self.clients and s["t"] >= since and now - s["t"] < SEEN_TIMEOUT and self._known(s, now)]
+        ts.sort(key=lambda x: (x[1]["family"] != "C", -x[1]["rssi"]))
+        return ts
 
     async def _scan_loop(self):
         while True:
-            if not self._busy:
-                was_connected, start = self.connected, time.monotonic()
+            new = 0
+            if not self.paused:
+                start = time.monotonic()
                 try:
                     async with BleakScanner(detection_callback=self._on_adv):
                         await self._scan_window(start)
                 except Exception as e:
                     self.on_log("扫描出错：%r" % e)
-                await self._choose_hub()
-                if not was_connected and self.connected:
-                    self._rescan_soon = True                  # 刚连上：很快再扫一轮，把其他灯补全
+                for tid, s in self._targets(start):
+                    if self.paused:
+                        break
+                    new += await self._connect(tid, s)
+                if not self.clients and not self._told_none and not self.paused:
+                    self._told_none = True                    # 只提示一次，别每轮扫描都刷屏
+                    self.on_log("附近没扫描到 SIRUI 灯（手机上的 SIRUI app 要关掉）")
             self._status()
             self.wake.set()
-            if self._rescan_soon:
-                self._rescan_soon, wait = False, 2
-            else:
-                wait = SCAN_EVERY if (self.connected or self.paused) else SCAN_EVERY_IDLE
+            if new:
+                continue                                      # 刚连上新的：马上再扫一轮，看还有没有别的灯
+            wait = SCAN_EVERY if (self.clients or self.paused) else SCAN_EVERY_IDLE
             self.kick.clear()
             try:
                 await asyncio.wait_for(self.kick.wait(), wait)   # 断线时会被提前叫醒
@@ -160,77 +194,61 @@ class Link:
                 pass
 
     async def _scan_window(self, start):
-        """扫描最多 SCAN_FOR 秒；还没连上时，一看到合适的灯就提前结束"""
+        """扫描最多 SCAN_FOR 秒；一扫到还没连的灯就提前结束，好马上去连"""
         while True:
             await asyncio.sleep(0.1)
             t = time.monotonic() - start
-            if t >= SCAN_FOR:
+            if t >= SCAN_FOR or self.paused or (t >= EARLY and self._targets(start)):
                 return
-            if self.connected or self.paused:
-                continue                                      # 已连上：慢慢扫，把灯都看全
-            fams = {s["family"] for s in self.seen.values() if s["t"] >= start}
-            if ("C" in fams and t >= EARLY_C) or (fams and t >= EARLY_ANY):
-                return
-
-    async def _choose_hub(self):
-        if self.paused:
-            return
-        best = self._best()
-        if not best:
-            if not self.connected and not getattr(self, "_told_none", False):
-                self._told_none = True                        # 只提示一次，别每轮扫描都刷屏
-                self.on_log("附近没扫描到 SIRUI 灯（手机上的 SIRUI app 要关掉）")
-            return
-        self._told_none = False
-        tid, s = best
-        if self.connected:
-            htid, hfam = self.hub
-            if hfam == "C" or s["family"] != "C":
-                return                                        # 已经是最好的了
-            self.on_log("发现 %s-%s，切换过去（经它能控制全部灯）" % (s["model"], tid.upper()))
-        await self._connect(tid, s)
 
     async def _connect(self, tid, s):
-        self._busy = True
+        """连上一盏灯，成功返回 1，失败返回 0"""
+        name = "%s-%s" % (s["model"], tid.upper())
         try:
-            name = "%s-%s" % (s["model"], tid.upper())
-            self.on_log("正在连接 %s …" % name)
-            c = BleakClient(s["dev"], disconnected_callback=self._on_disconnect,
+            c = BleakClient(s["dev"], disconnected_callback=lambda c, tid=tid: self._on_disconnect(tid, c),
                             winrt={"use_cached_services": True})   # Windows：用缓存的服务表，省掉重新读取
             await c.connect()
             await c.write_gatt_char(FFF2, b"\xe1", response=False)                       # 初始化
             await c.write_gatt_char(FFE2, bytes.fromhex("fe1d001d3a"), response=False)    # 握手
-            try:
-                self._adcv = None
-                await c.start_notify(FFE1, lambda _, d, name=name: self._on_report(name, d))   # 订阅回报；失败也不影响控制
-            except Exception as e:
-                self.on_log("订阅灯的回报失败（不影响控制）：%r" % e)
-            old, self.client, self.hub = self.client, c, (tid, s["family"])
-            if old and old is not c:
+            if not s["named"]:                                # 广播里一直没读到灯名：连上后直接问灯要
                 try:
-                    await old.disconnect()                    # 新的连上了再断旧的
+                    raw = await asyncio.wait_for(c.read_gatt_char(GAP_NAME), 2)
+                    m = NAME_RE.match(bytes(raw).decode("utf-8", "ignore").strip("\x00 ").upper())
+                    if m and m.group(3).lower() == tid:
+                        s["family"], s["model"], s["named"] = m.group(2), m.group(1), True
+                        name = "%s-%s" % (s["model"], tid.upper())
                 except Exception:
-                    pass
+                    pass                                      # 问不到就按默认的 T 系列处理
+            self.clients[tid] = c
+            self._told_none = False
             self.on_log("已连接 %s" % name)
         except Exception as e:
-            self.on_log("连接失败：%r" % e)
-            self.seen.pop(tid, None)                          # 等下次扫描再看到它
+            self.on_log("连接 %s 失败：%r" % (name, e))
+            s["t"] = 0                                        # 等下次扫描再看到它才重试
+            return 0
         finally:
-            self._busy = False
             self._status()
             self.wake.set()
+        try:
+            await c.start_notify(FFE1, lambda _, d, tid=tid: self._on_report(tid, d))   # 订阅电量回报；失败也不影响控制
+        except Exception as e:
+            self.on_log("订阅 %s 的电量回报失败（不影响控制）：%r" % (name, e))
+        return 1
 
-    def _on_report(self, name, data):
-        """灯回报的 AT+SETADCV=xxx：含义还没确认（疑似电量百分比），先只记到日志里，数值变了才记"""
+    def _on_report(self, tid, data):
+        """灯定时回报 AT+SETADCV=xxx，xxx 是电量百分比"""
         m = re.search(rb"AT\+SETADCV=(\d{3})", bytes(data))
-        if m and m.group(1) != self._adcv:
-            self._adcv = m.group(1)
-            self.on_log("%s 回报 ADCV=%d（疑似电量）" % (name, int(self._adcv)))
+        if m and tid in self.clients and self.battery.get(tid) != int(m.group(1)):
+            self.battery[tid] = int(m.group(1))
+            self._status()
 
-    def _on_disconnect(self, c):
-        if c is self.client:
-            self.on_log("连接断开")
-            self.client, self.hub = None, None
+    def _on_disconnect(self, tid, c):
+        if self.clients.get(tid) is c:
+            del self.clients[tid]
+            self.battery.pop(tid, None)
+            if tid in self.seen:
+                self.seen[tid]["t"] = 0                       # 要重新扫描到才算在线
+                self.on_log("%s-%s 的连接断开" % (self.seen[tid]["model"], tid.upper()))
             self._status()
             if self.kick:
                 self.kick.set()                               # 立刻重新扫描、重连
@@ -240,14 +258,13 @@ class Link:
             await self.wake.wait()
             self.wake.clear()
             for key in list(self.pending):
-                if not self.connected:
-                    break
                 tid, data = self.pending[key]
-                if not self.online(tid):
+                c = self._route(tid)
+                if c is None:
                     continue                                  # 够不着的先留着
                 del self.pending[key]
                 try:
-                    await self.client.write_gatt_char(FFF2, data, response=False)
+                    await c.write_gatt_char(FFF2, data, response=False)
                     self.on_log("→ %s %s" % (tid, data[13:].hex()))
                 except Exception as e:
                     self.pending.setdefault(key, (tid, data))
