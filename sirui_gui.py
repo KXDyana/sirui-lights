@@ -24,7 +24,7 @@ ICON_PNG_64 = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAMcklEQVR4Xu1bC4xU1
 # 不再写死有哪几盏灯：扫描到哪盏就加哪盏的面板。系列决定面板上有哪些控件
 FAMILIES = {
     "T": {"rgb": True,  "cct": (2500, 10000)},   # T 系列（如 T60X）：彩色 + 品绿
-    "C": {"rgb": False, "cct": (2500, 6500)},    # C 系列（如 C60X）：只有白光
+    "C": {"rgb": False, "cct": (2500, 6500), "fan": True},    # C 系列（如 C60X）：只有白光，带风扇
 }
 
 
@@ -45,6 +45,10 @@ def cmd_power(tid, on):
 def cmd_cct(tid, kelvin, bri, gm=0):
     """gm：品绿偏移 -50..+50（协议里是 0..100，50 为中性）"""
     return frame(tid, 0x11, [kelvin & 0xFF, kelvin >> 8, bri, gm + 50, 0])
+
+
+def cmd_fan(tid, on):
+    return frame(tid, 0x20, [1 if on else 0, 0, 0, 0, 0])      # 风扇开关（抓手机 app 的包得到，C60X）
 
 
 def cmd_hsi(tid, hue, sat, bri):
@@ -153,7 +157,7 @@ class TitleBar(tk.Canvas):
 
 
 class LightPanel(tk.Frame):
-    def __init__(self, master, app, tid, name, rgb, cct_range, rated=None):
+    def __init__(self, master, app, tid, name, rgb, cct_range, rated=None, fan=False):
         tk.Frame.__init__(self, master, bg=SILVER, relief="groove", bd=2)   # 和"全部灯"一样的凹缝外框
         self.app, self.tid, self.rgb, self.name, self.cct_range = app, tid, rgb, name, cct_range
         self.rated, self.online = rated, False                     # rated = 额定瓦数（不认识的型号是 None）
@@ -178,6 +182,11 @@ class LightPanel(tk.Frame):
         if rgb:
             ttk.Radiobutton(top, text="白光", value="cct", variable=self.mode, command=self.send_light).pack(side="left", padx=(16, 0))
             ttk.Radiobutton(top, text="彩色", value="hsi", variable=self.mode, command=self.send_light).pack(side="left")
+        self.fan = tk.BooleanVar(value=True)
+        if fan:                                  # 灯读不回风扇状态，先按"开着"显示；点一下才发命令
+            ttk.Checkbutton(top, text="风扇", variable=self.fan,
+                            command=lambda: self.app.bridge.send((self.tid, "fan"), cmd_fan(self.tid, self.fan.get()))
+                            ).pack(side="left", padx=(16, 0))
         self.swatch = tk.Canvas(top, width=36, height=18, highlightthickness=0, relief="sunken", bd=2)
         self.swatch.pack(side="right")
 
@@ -200,9 +209,10 @@ class LightPanel(tk.Frame):
     def update_power(self):
         w = self.watts()
         parts = []
-        if self.online and self.battery is not None and self.rgb:    # C60X 只在连上时报一次 100，之后不更新，所以不显示
-            # 实测：插着充电线时灯固定回报 95，拔掉后才回报真实电量
-            parts.append({CHARGING: "充电中", 100: "已充满"}.get(self.battery, "电量 %d%%" % self.battery))
+        if self.online and self.battery is not None:
+            # T 系列实测：插着充电线时固定回报 95，充满后 100，拔掉后才是真实电量。C 系列没验证过，直接显示数字
+            special = {CHARGING: "充电中", 100: "已充满"} if self.rgb else {}
+            parts.append(special.get(self.battery, "电量 %d%%" % self.battery))
         if w is not None:
             parts.append("%s W" % fmt_w(w))
         self.title.set(right="   ".join(parts))
@@ -660,7 +670,8 @@ class App:
             info = lights[tid]
             fam = FAMILIES.get(info["family"], FAMILIES["T"])
             name = "%s (%s)" % (info["model"], tid.upper())
-            p = LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"], rated=RATED_W.get(info["model"]))
+            p = LightPanel(self.grid, self, tid, name, fam["rgb"], fam["cct"], rated=RATED_W.get(info["model"]),
+                           fan=fam.get("fan", False))
             p.info = dict(info)
             self.panels.append(p)
             self.write_log("发现 %s" % name)

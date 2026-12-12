@@ -33,7 +33,7 @@ The first time you run it, Windows SmartScreen may say *"Windows protected your 
 | Model | Tested | Controls |
 |---|---|---|
 | SIRUI **T60X** | ✅ | on/off, brightness, 2500–10000 K, green/magenta, hue/saturation |
-| SIRUI **C60X** | ✅ | on/off, brightness, 2500–6500 K |
+| SIRUI **C60X** | ✅ | on/off, brightness, 2500–6500 K, fan |
 
 Other SIRUI lights that advertise a name like `T60X-1A2B` / `C60X-3C4D` will probably show up too, but they haven't been tested. Reports are welcome.
 
@@ -76,8 +76,11 @@ The target ID is the last two bytes of a light's MAC address, which is also the 
 | `10` | Power | `01` on / `00` off, then 4 × `00` |
 | `11` | White | Kelvin (uint16, little-endian), brightness 0–100, green/magenta 0–100 (50 = neutral), `00` |
 | `12` | Colour (HSI) | hue (uint16, little-endian, 0–360), saturation 0–100, brightness 0–100, `00` |
+| `20` | Fan (C60X) | `01` on / `00` off, then 4 × `00` |
 
 Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `FFE2`. The MTU must be larger than 23, so request at least 27.
+
+Each light notifies its battery level on `FFE1` as the text `AT+SETADCV=NNN`. On the T60X, `095` means charging and `100` means fully charged; other values are a voltage-based percentage that sags at high brightness.
 
 ---
 
@@ -114,7 +117,7 @@ Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `
 | 型号 | 实测 | 可调 |
 |---|---|---|
 | 思锐 **T60X** | ✅ | 开关、亮度、2500–10000 K、品绿、色相/饱和度 |
-| 思锐 **C60X** | ✅ | 开关、亮度、2500–6500 K |
+| 思锐 **C60X** | ✅ | 开关、亮度、2500–6500 K、风扇 |
 
 其他广播名称形如 `T60X-1A2B` / `C60X-3C4D` 的思锐灯大概率也能识别，但没有测试过，欢迎反馈。
 
@@ -156,5 +159,8 @@ FF | 目标ID（2 字节）| 00 × 10 | FF | 命令 | 05 | 5 字节参数 | Flet
 | `10` | 开关 | `01` 开 / `00` 关，后面 4 个 `00` |
 | `11` | 白光 | 色温（uint16 小端）、亮度 0–100、品绿 0–100（50 为中性）、`00` |
 | `12` | 彩色（HSI）| 色相（uint16 小端，0–360）、饱和度 0–100、亮度 0–100、`00` |
+| `20` | 风扇（C60X）| `01` 开 / `00` 关，后面 4 个 `00` |
 
 发命令前，程序先往 `FFF2` 写 `E1`，往 `FFE2` 写 `FE 1D 00 1D 3A`。MTU 必须大于 23，至少要协商到 27。
+
+每盏灯通过 `FFE1` 的通知回报电量，内容是文本 `AT+SETADCV=NNN`。T60X 上 `095` 表示充电中，`100` 表示已充满；其他数值是按电池电压估算的百分比，开大亮度时会被拉低。
