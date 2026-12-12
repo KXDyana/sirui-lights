@@ -12,7 +12,7 @@ An unofficial, retro **Windows 98–style** desktop controller for **SIRUI T60X 
 
 ## Download
 
-Grab **`SiruiLights.exe`** from the [latest release](../../releases/tag/latest). It's a single portable file: no installer, no Python, and it writes nothing to disk.
+Grab **`SiruiLights.exe`** from the [latest release](../../releases/tag/latest). It's a single portable file: no installer, no Python, and it writes no files. The chosen theme and language are remembered in the registry under `HKEY_CURRENT_USER\Software\SiruiLights`.
 
 The first time you run it, Windows SmartScreen may say *"Windows protected your PC"* because the exe isn't code-signed. Click **More info → Run anyway**.
 
@@ -84,7 +84,7 @@ The target ID is the last two bytes of a light's MAC address, which is also the 
 | `14` | T60X system effect | effect 0–12, speed as a letter (`41`=A, `42`=B, …), brightness 0–100, `00`, `00` |
 | `19` | T60X pixel effect | effect 0–9, speed letter A–C, then `00 01 02` (meaning unknown) |
 | `37` | C60X effect | either: effect number, state, brightness, speed, `00` (effects 1, 2, 4, 9); or: effect number, Kelvin (uint16 LE), brightness, speed (effects 3, 7, 8, 11) |
-| `38` `39` `3A` `3B` | C60X effects TV, Bulb, SOS, Cycle | Kelvin (uint16 LE), brightness, speed, `00` |
+| `38` `39` `3A` `3B` | C60X effects Flash, Lightning, Explosion, Fireworks | Kelvin (uint16 LE), brightness, speed, then the single/loop switch (`00` / `01`) |
 
 Before sending commands, the app writes `E1` to `FFF2` and `FE 1D 00 1D 3A` to `FFE2`. The MTU must be larger than 23, so request at least 27.
 
@@ -102,7 +102,7 @@ Each light notifies its battery level on `FFE1` as the text `AT+SETADCV=NNN`. On
 
 ### 下载
 
-到 [latest 发布页](../../releases/tag/latest) 下载 **`SiruiLights.exe`**。单文件便携版，不用安装，不用装 Python，也不会在电脑上留下任何文件。
+到 [latest 发布页](../../releases/tag/latest) 下载 **`SiruiLights.exe`**。单文件便携版，不用安装，不用装 Python，也不会在电脑上留下任何文件。选过的主题和语言记在注册表 `HKEY_CURRENT_USER\Software\SiruiLights` 里。
 
 第一次运行时，Windows SmartScreen 可能会提示"Windows 已保护你的电脑"，这是因为 exe 没有付费代码签名。点 **更多信息 → 仍要运行** 即可。
 
@@ -174,7 +174,7 @@ FF | 目标ID（2 字节）| 00 × 10 | FF | 命令 | 05 | 5 字节参数 | Flet
 | `14` | T60X 系统特效 | 特效编号 0–12、速率（字母，`41`=A、`42`=B…）、亮度 0–100、`00`、`00` |
 | `19` | T60X 像素特效 | 特效编号 0–9、速率字母 A–C，后面是 `00 01 02`（含义未知）|
 | `37` | C60X 特效 | 两种格式：编号、状态、亮度、速率、`00`（1、2、4、9 号）；或：编号、色温（uint16 小端）、亮度、速率（3、7、8、11 号）|
-| `38` `39` `3A` `3B` | C60X 的电视、电灯泡、SOS、循环 | 色温（uint16 小端）、亮度、速率、`00` |
+| `38` `39` `3A` `3B` | C60X 的闪光灯、闪电、爆炸、烟花 | 色温（uint16 小端）、亮度、速率、单次/循环开关（`00` / `01`）|
 
 发命令前，程序先往 `FFF2` 写 `E1`，往 `FFE2` 写 `FE 1D 00 1D 3A`。MTU 必须大于 23，至少要协商到 27。
 

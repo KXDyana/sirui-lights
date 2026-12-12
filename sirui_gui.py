@@ -52,7 +52,7 @@ def cmd_fan(tid, on):
     return frame(tid, 0x20, [1 if on else 0, 0, 0, 0, 0])      # 风扇开关（抓手机 app 的包得到，C60X）
 
 
-def cmd_fx(tid, family, n, bri, speed, kelvin):
+def cmd_fx(tid, family, n, bri, speed, kelvin, loop=False):
     """特效命令（全部照手机 app 的抓包）。n 是下拉列表里的第几个（从 1 开始），speed 是 1~5"""
     kind, arg = FX[family][n - 1][2:]
     k = [kelvin & 0xFF, kelvin >> 8]
@@ -64,7 +64,7 @@ def cmd_fx(tid, family, n, bri, speed, kelvin):
         return frame(tid, 0x37, [arg[0], arg[1], bri, speed, 0])
     if kind == "cct":        # C 系列：编号、色温、亮度、速率
         return frame(tid, 0x37, [arg] + k + [bri, speed])
-    return frame(tid, arg, k + [bri, speed, 0])      # "own"：C 系列里自己占一个命令号的特效：色温、亮度、速率
+    return frame(tid, arg, k + [bri, speed, 1 if loop else 0])   # "own"：C 系列里自己占一个命令号的特效：色温、亮度、速率、单次/循环
 
 
 FAN_OFF_MAX = 20     # 关掉风扇时灯自己会把亮度限制在 20%
@@ -81,6 +81,28 @@ LANG = "zh"          # 界面语言："zh" 或 "en"（启动时按系统语言�
 def L(zh, en):
     """界面文字：按当前语言二选一"""
     return zh if LANG == "zh" else en
+
+
+REG_KEY = r"Software\SiruiLights"     # 主题和语言记在注册表的"当前用户"下面，不在硬盘上留文件
+
+
+def load_prefs():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_KEY) as k:
+            return {name: winreg.QueryValueEx(k, name)[0] for name in ("theme", "lang")}
+    except Exception:                     # 没存过，或者不是 Windows
+        return {}
+
+
+def save_prefs(**prefs):
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_KEY) as k:
+            for name, value in prefs.items():
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+    except Exception:
+        pass
 
 
 def system_lang():
@@ -112,10 +134,10 @@ FX = {
               ("色彩循环", "Colour cycle"), ("颜色跳变", "Colour jump"), ("单像素移动", "One pixel moving"),
               ("双像素移动", "Two pixels moving"), ("来回追逐", "Chase back and forth"), ("颜色追逐", "Colour chase"),
               ("多颜色", "Multicolour"), ("彩虹", "Rainbow"), ("光剑", "Lightsaber"), ("光剑 II", "Lightsaber II")])],
-    "C": [("脉冲", "Pulsing", "state", (1, 1)), ("激光", "Laser", "state", (2, 1)), ("闪电", "Lightning", "cct", 3),
-          ("闪光灯", "Flash", "state", (4, 1)), ("电视", "TV", "own", 0x38), ("电灯泡", "Bulb", "own", 0x39),
-          ("烛光", "Candle", "cct", 7), ("火焰", "Fire", "cct", 8), ("烟花", "Firework", "state", (9, 0)),
-          ("SOS", "SOS", "own", 0x3A), ("爆炸", "Explosion", "cct", 11), ("循环", "Cycle", "own", 0x3B)],
+    "C": [("火焰", "Fire", "state", (1, 1)), ("蜡烛", "Candle", "state", (2, 1)), ("故障灯", "Faulty bulb", "cct", 3),
+          ("电视荧幕", "TV", "state", (4, 1)), ("闪光灯", "Flash", "own", 0x38), ("闪电", "Lightning", "own", 0x39),
+          ("激光", "Laser", "cct", 7), ("脉冲", "Pulsing", "cct", 8), ("色温循环", "CCT cycle", "state", (9, 0)),
+          ("爆炸", "Explosion", "own", 0x3A), ("SOS", "SOS", "cct", 11), ("烟花", "Fireworks", "own", 0x3B)],
 }
 
 # 额定最大功率（瓦），来自 SIRUI 官网规格。灯不会回报实际功耗，界面上显示的是"额定功率 × 亮度"的估算值
@@ -217,7 +239,7 @@ class TitleBar(tk.Canvas):
 
 
 class LightPanel(tk.Frame):
-    STATE = ("on", "mode", "bri", "cct", "hue", "sat", "gm", "fan", "fx", "fx_speed")   # 换主题时要保留的设置
+    STATE = ("on", "mode", "bri", "cct", "hue", "sat", "gm", "fan", "fx", "fx_speed", "fx_loop")   # 换主题时要保留的设置
 
     def __init__(self, master, app, tid, name, rgb, cct_range, rated=None, fan=False, family="T"):
         tk.Frame.__init__(self, master, bg=SILVER, **edge("groove"))        # 和"全部灯"一样的凹缝外框
@@ -257,6 +279,9 @@ class LightPanel(tk.Frame):
         fx_box.current(0)
         self.fx.trace("w", lambda *a: fx_box.current(max(0, min(len(names), self.fx.get()) - 1)))   # 换主题恢复设置时同步
         fx_box.bind("<<ComboboxSelected>>", lambda e: (fx_box.selection_clear(), self.fx.set(fx_box.current() + 1), self.start_fx()))
+        # 闪光灯、闪电、爆炸、烟花可以选"只放一次"还是"循环"；选到别的特效时这个勾选框藏起来
+        self.fx_loop = tk.BooleanVar(value=False)
+        self.loop_box = ttk.Checkbutton(top, text=L("循环", "Loop"), variable=self.fx_loop, command=self.start_fx)
         self.swatch = tk.Canvas(top, width=36, height=18, **edge("sunken"))
         self.swatch.pack(side="right")
 
@@ -286,6 +311,7 @@ class LightPanel(tk.Frame):
             shown = self.rows.get("cct", []) + shown     # C 系列的特效可以调色温，所以色温滑块留着
         for row in shown:
             row.pack(fill="x", pady=2)
+        self.fit_speed()
 
     def fit_speed(self):
         """像素特效的速率只有 3 档，其他特效 5 档：换特效时调整速率滑块的范围"""
@@ -294,6 +320,10 @@ class LightPanel(tk.Frame):
         if self.fx_speed.get() > self.speed_slider.hi:
             self.fx_speed.set(self.speed_slider.hi)
         self.speed_slider.redraw()
+        if kind == "own" and self.mode.get() == "fx":
+            self.loop_box.pack(side="left", padx=(10, 0))
+        else:
+            self.loop_box.pack_forget()
 
     def watts(self):
         """估算功耗（瓦）：额定功率 × 亮度。离线、型号不认识时返回 None"""
@@ -379,7 +409,8 @@ class LightPanel(tk.Frame):
         if self.has_fan and not self.fan.get() and self.bri.get() > FAN_OFF_MAX:
             self.bri.set(FAN_OFF_MAX)            # 风扇关着：亮度最多 20%
         if self.mode.get() == "fx":
-            data = cmd_fx(self.tid, self.family, self.fx.get(), self.bri.get(), self.fx_speed.get(), self.cct.get())
+            data = cmd_fx(self.tid, self.family, self.fx.get(), self.bri.get(), self.fx_speed.get(), self.cct.get(),
+                          self.fx_loop.get())
         elif self.mode.get() == "hsi":
             data = cmd_hsi(self.tid, self.hue.get(), self.sat.get(), self.bri.get())
         else:
@@ -662,11 +693,10 @@ class Win98Chrome:
             bw, bh = 26, h - 6
             x -= bw + (2 if i == 0 else 0)                        # 关闭按钮和另外两个之间多空 2 像素
             b.place(x=x, y=2, width=bw, height=bh)
-        x -= 8
-        for b in reversed(self.extras):                           # 日志 / 主题 / 语言
-            bw = b.winfo_reqwidth()
-            x -= bw + 2
-            b.place(x=x, y=2, width=bw, height=h - 6)
+        x -= 2
+        for b in reversed(self.extras):                           # 齿轮（菜单）按钮：和最小化、关闭一样大，排在一起
+            x -= 26
+            b.place(x=x, y=2, width=26, height=h - 6)
 
     def _start(self, e):
         self._dx, self._dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
@@ -732,7 +762,11 @@ class App:
     def __init__(self, root):
         self.root = root
         global LANG
-        LANG = system_lang()
+        global _, SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG, FLAT
+        prefs = load_prefs()
+        LANG = prefs.get("lang") if prefs.get("lang") in ("zh", "en") else system_lang()
+        theme = prefs.get("theme") if prefs.get("theme") in THEMES else "Windows 标准"
+        _, SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG, FLAT = THEMES[theme]
         root.title(L("SIRUI 灯控制", "SIRUI Lights"))
         root.minsize(780, 0)                     # 太窄的话红、橙、黄几个预设色块会挤在一起
         self.ui_queue = queue.Queue()
@@ -740,7 +774,7 @@ class App:
         self.synced = set()                      # 已经同步过初始状态的灯
         self.log_shown = False
         self.log_lines = []                      # 日志原文（时间, 文字），换语言/主题时重新显示
-        self.theme, self.chrome, self.last_link = "Windows 标准", None, None
+        self.theme, self.chrome, self.last_link = theme, None, None
         self.build()
         root.after(100, self.poll)
 
@@ -755,6 +789,7 @@ class App:
         global SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG, FLAT
         _, SILVER, NAVY, WHITE, SHADOW, TEXT, DARK, FIELD, TITLE_FG, FLAT = THEMES[name or self.theme]
         self.theme = name or self.theme
+        save_prefs(theme=self.theme, lang=LANG)
         keep = [(p.tid, p.info, {k: getattr(p, k).get() for k in LightPanel.STATE}) for p in self.panels]
         log_shown = self.log_shown
         self.win.destroy()
@@ -821,7 +856,9 @@ class App:
             lang_menu.add_command(label=("● " if code == LANG else "    ") + label, command=lambda c=code: self.set_lang(c))
         menu.add_cascade(label=L("语言", "Language"), menu=lang_menu)
         self.menu = menu
-        mb = tk.Button(self.banner, text=L("菜单", "Menu"), **look)
+        fams = tkfont_families(root)
+        gear_font = next(((f, 10) for f in ("Segoe UI Symbol", "Segoe UI Emoji", "DejaVu Sans") if f in fams), font)
+        mb = tk.Button(self.banner, text="\u2699", **dict(look, font=gear_font, padx=0))   # ⚙
         mb.config(command=lambda: menu.tk_popup(mb.winfo_rootx(), mb.winfo_rooty() + mb.winfo_height()))
         extras = (mb,)
         if self.chrome is None:
